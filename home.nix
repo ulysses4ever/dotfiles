@@ -157,6 +157,15 @@
     RestartSec = "15s";
     TimeoutStopSec = "15s";
   };
+  # A daemon that cannot start was restarted for good: on 2026-12-06, after a
+  # crash, Emacs was reopened from the desktop and held the server, and the
+  # service failed 58 times in 20 minutes ("Unable to start the daemon"), each
+  # try loading Doom and the Copilot server and spinning the fan up. Three
+  # failures in five minutes now leave it stopped.
+  systemd.user.services.emacs.Unit = {
+    StartLimitIntervalSec = 300;
+    StartLimitBurst = 3;
+  };
   programs.doom-emacs = {
     enable = true;
     doomDir = ./doom.d;
