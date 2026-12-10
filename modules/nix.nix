@@ -1,5 +1,21 @@
 { config, lib, pkgs, inputs, ... }:
 
+let
+  # Sourced by every non-interactive bash Claude Code starts; see the
+  # claude-code overlay below.
+  claudeBashEnv = pkgs.writeText "claude-bash-env" ''
+    if [ -n "''${LD_LIBRARY_PATH-}" ]; then
+      _keep=
+      IFS=: read -ra _dirs <<< "$LD_LIBRARY_PATH"
+      for _d in "''${_dirs[@]}"; do
+        case "$_d" in */*-alsa-lib-*/lib) ;; *) _keep=''${_keep:+$_keep:}$_d ;; esac
+      done
+      if [ -n "$_keep" ]; then export LD_LIBRARY_PATH=$_keep; else unset LD_LIBRARY_PATH; fi
+      unset _keep _dirs _d
+    fi
+    unset BASH_ENV
+  '';
+in
 {
   #######################################################################################
   #
@@ -21,7 +37,19 @@
         # program that loads ALSA died at start when Claude ran it: Chromium
         # from nix-shell, aplay ("version `GLIBC_2.43' not found (required by
         # .../libasound.so.2)"). Stable's needs glibc 2.38, which they all have.
-        claude-code = prev.claude-code.override { inherit (pkgs) alsa-lib; };
+        #
+        # That only moved the wall: the next bump broke the other side, a
+        # program built against the newer glibc meeting stable's alsa-lib,
+        # and it came back every other week (2026-12-10, Chromium under the
+        # exam seat check). So the commands Claude runs no longer inherit it:
+        # BASH_ENV, which every non-interactive bash sources first, and the
+        # Bash tool's shell is one, takes the alsa-lib entry back out of
+        # LD_LIBRARY_PATH. Claude itself keeps it, for voice input.
+        claude-code = (prev.claude-code.override { inherit (pkgs) alsa-lib; }).overrideAttrs (old: {
+          postInstall = (old.postInstall or "") + ''
+            wrapProgram $out/bin/claude --set BASH_ENV ${claudeBashEnv}
+          '';
+        });
       })
     ];
   };
