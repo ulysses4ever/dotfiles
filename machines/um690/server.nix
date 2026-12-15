@@ -24,6 +24,8 @@
     # unit. This machine still keeps its Brightspace sessions alive, and copies
     # them there: brightspace-keepalive.nix.
     ./course-status.nix
+    # The sites taught this term, previewed all the time (2026-12-15).
+    ./course-previews.nix
     ./exam-ide.nix
     ./brightspace-keepalive.nix
     # The three courses' Journals and hand-ins, fetched on a timer (2026-10-13).
