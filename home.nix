@@ -169,7 +169,7 @@
   programs.doom-emacs = {
     enable = true;
     doomDir = ./doom.d;
-    emacs = pkgs.emacs30-pgtk;
+    emacs = pkgs.emacs-pgtk;
     # Fetch pinned packages as GitHub tarballs instead of full-history git
     # clones. That matters for pyret, whose mode lives in the ~650M pyret-lang
     # monorepo, and it sidesteps the "Cannot find Git revision" fetchGit

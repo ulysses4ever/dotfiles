@@ -22,10 +22,8 @@
   # environment.systemPackages = [ pkgsUnstable.haskell.compiler.ghc9121 ];
   environment.systemPackages = with pkgs; [
 
-    # Coq
-    (coq.withPackages (ps: with ps; [
-      coqPackages.stdlib
-    ]))
+    # Rocq; coq is the compatibility binaries (coqc, coqtop)
+    (rocq-core.withPackages (ps: [ ps.stdlib ps.coq ]))
   ];
 
   # systemd.services.hermes-gateway = {

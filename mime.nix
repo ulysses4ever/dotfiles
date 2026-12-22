@@ -80,7 +80,7 @@ let
       mimes = [ "x-scheme-handler/magnet" "application/x-bittorrent" ];
     }
 
-    { pkg = pkgs.libreoffice-fresh; desktop = "writer.desktop";
+    { pkg = pkgs.libreoffice; desktop = "writer.desktop";
       mimes = [
         "application/rtf"
         "application/msword"
@@ -89,7 +89,7 @@ let
       ];
     }
 
-    { pkg = pkgs.libreoffice-fresh; desktop = "calc.desktop";
+    { pkg = pkgs.libreoffice; desktop = "calc.desktop";
       mimes = [
         "text/csv"
         "application/vnd.ms-excel"
@@ -98,7 +98,7 @@ let
       ];
     }
 
-    { pkg = pkgs.libreoffice-fresh; desktop = "impress.desktop";
+    { pkg = pkgs.libreoffice; desktop = "impress.desktop";
       mimes = [
         "application/vnd.ms-powerpoint"
         "application/vnd.oasis.opendocument.presentation"

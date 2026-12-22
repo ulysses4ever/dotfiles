@@ -39,7 +39,7 @@
 # application and its policy were made through the API with
 # ~/.config/cloudflare/dns-token on 2026-10-31, the record by `cloudflared
 # tunnel route dns` the same day.
-{ config, lib, pkgs, pkgsUnstable, ... }:
+{ config, lib, pkgs, ... }:
 
 let
   tunnel = "2b80d7a7-9b63-4e0f-83b8-fd2601d5fe19";
@@ -52,12 +52,7 @@ let
   accessAud = "9b874199a5a5942c171ee66716ec5fb73a3ee5008937c80b2c663ee67f091bf8";
   accessTeam = "ulysses4ever";
 
-  # From unstable, which has 0.47.0 while 26.05 has 0.45.0. Between them: a
-  # path ACL bypass through filesystem name aliases closed, symlinks kept
-  # inside the served root, panics that could abort the server removed, a unix
-  # socket bound only once, and Safari's upload progress fixed. Until unstable
-  # had it (2026-11-18), 0.47.0 was built here from source.
-  dufs = pkgsUnstable.dufs;
+  dufs = pkgs.dufs;
 
   # dufs's own page with ours on top (dropbox-web.css and dropbox-web.js say
   # what). --assets serves all its files from here, so they are its own,

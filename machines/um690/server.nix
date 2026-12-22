@@ -160,14 +160,6 @@
     enable = true;
     host = "0.0.0.0";
     mediaLocation = "/media/immich/data";
-    # 26.05 pins immich 2.7.5, which is now marked insecure: the 2.x line is
-    # end-of-life (CVE-2026-59258, CVE-2026-82272) and 3.x only landed in
-    # 26.11, so the package has to come from unstable. Only the application
-    # moves -- vectorchord is 1.1.1 in both channels, so the module's
-    # postgres setup and the vector indexes stay where they are, and no
-    # REINDEX is triggered. This one option covers machine learning too,
-    # whose unit runs `cfg.package.machine-learning`.
-    package = pkgsUnstable.immich;
   };
   fileSystems."/media/immich/data" = bindMount "/home/artem/data/Pictures/immich-data";
   fileSystems."/media/immich/archive" = bindMount "/home/artem/data/Pictures/archive";
@@ -223,10 +215,11 @@
       url = "https://github.com/cu-cs-classes";
       tokenFile = "/var/lib/github-runner/pat";
       replace = true;
-      # 26.05 pins 2.334.0, which GitHub's broker now refuses as deprecated:
-      # the runner registers and connects, then dies on the first poll with a
-      # 403. The store is read-only so the module must pass --disableupdate,
-      # leaving no way to self-update — the version has to come from unstable.
+      # A release's runner goes stale: GitHub's broker came to refuse 26.05's
+      # 2.334.0 as deprecated. Such a runner registers and connects, then dies
+      # on the first poll with a 403. The store is read-only so the module must
+      # pass --disableupdate, leaving no way to self-update — the version has
+      # to come from unstable.
       # Expect this to need bumping again every few months.
       package = pkgsUnstable.github-runner;
     });

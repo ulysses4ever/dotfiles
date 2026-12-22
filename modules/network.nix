@@ -43,13 +43,17 @@
                      # to make ipv4 work
     enable = true;
     nssmdns4 = true;
-    ipv4 = true;
-    ipv6 = false;
-    allowInterfaces = [ "eno1" ];
-    publish = {
-      enable = true;
-      addresses = true;
-      workstation = true;
+    settings = {
+      server = {
+        use-ipv4 = true;
+        use-ipv6 = false;
+        allow-interfaces = [ "eno1" ];
+      };
+      publish = {
+        disable-publishing = false;
+        publish-addresses = true;
+        publish-workstation = true;
+      };
     };
     openFirewall = true;
   };

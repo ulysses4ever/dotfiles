@@ -68,27 +68,7 @@
     grim slurp # screenshot functionality
     wl-clipboard # wl-copy and wl-paste for copy/paste from stdin / stdout
     mako # notification system developed by swaywm maintainer
-    # waybar 0.16.0, built against 26.05's libraries (6M; unstable's pulls
-    # 98M). It fixes three crashes or breakages 0.15.0 has: on output hotplug,
-    # sway/language touched GTK from its IPC thread and segfaulted (#3702) and
-    # sway/workspaces took a workspace event for its subscribe reply and
-    # disabled itself; and the pulseaudio backend aborted when the sound server
-    # restarted, as on a rebuild. 0.16.0 makes WWAN (ModemManager) required and
-    # wants libcava >= 1.0, newer than 26.05's; the bar uses neither.
-    (waybar.overrideAttrs (old:
-      assert lib.assertMsg (old.version == "0.15.0")
-        "nixpkgs' waybar is now ${old.version}: drop this override if it is >= 0.16.0";
-      {
-      version = "0.16.0";
-      src = fetchFromGitHub {
-        owner = "Alexays";
-        repo = "Waybar";
-        rev = "0.16.0";
-        hash = "sha256-mHBaRnquV9tSt8FuaAU9/HG7B8gditQX6p3NgwiLmMY=";
-      };
-      patches = [ ];
-      mesonFlags = (old.mesonFlags or [ ]) ++ [ "-Dwwan=disabled" "-Dcava=disabled" ];
-    }))
+    waybar
     wlsunset
     theme-sh
     brillo

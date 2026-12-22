@@ -95,7 +95,7 @@ in
   # builtin ethernet. NetworkManager covers DHCP, and letting avahi bind every
   # interface is what makes lenovo-x1ca-ap.local resolve.
   networking.interfaces = lib.mkForce { };
-  services.avahi.allowInterfaces = lib.mkForce null;
+  services.avahi.settings.server.allow-interfaces = lib.mkForce null;
 
   # After resume the IPv4 address used to arrive 10-20 s after Wi-Fi associated.
   # NetworkManager runs resolvconf synchronously, and that script's shell asks

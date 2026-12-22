@@ -36,25 +36,6 @@ let
   showroomDir = "/home/artem/data/showroom";
   showroomSocket = "/run/hledger-showroom/web.sock";
 
-  # The CLI: both nixpkgs pins (26.05 and unstable) ship 1.52.0. 1.52.2 and
-  # 1.52.3 fix two XSS holes in hledger-web's add form and stop a newline in a
-  # submitted description from being written into the journal; 1.52.4 avoids a
-  # denial-of-service in aeson. Upstream's static build, until nixpkgs catches up.
-  hledger = pkgs.stdenvNoCC.mkDerivation {
-    pname = "hledger-static";
-    version = "1.52.4";
-    src = pkgs.fetchurl {
-      url = "https://github.com/hledgerorg/hledger/releases/download/1.52.4/hledger-linux-x64.tar.gz";
-      sha256 = "0fk4d65midmap6zik6r1rpd6ynlxaq17a1s3irjvfqp1i102wspp";
-    };
-    # The tarball has no top-level directory.
-    sourceRoot = ".";
-    dontBuild = true;
-    installPhase = ''
-      install -Dm755 -t $out/bin hledger hledger-ui hledger-web
-      install -Dm644 -t $out/share/man/man1 *.1
-    '';
-  };
   # hledger-web itself comes from our fork (hledger-web.nix). The services
   # run the build in the profile below, which `hledger-deploy` sets from the
   # checkout and restarts them for, without a system rebuild; the build
@@ -96,7 +77,8 @@ let
   };
 in
 {
-  environment.systemPackages = [ hledger hledgerDeploy ];
+  # hledger-web here is stock, for the command line; the services run our fork.
+  environment.systemPackages = [ pkgs.hledger pkgs.hledger-ui pkgs.hledger-web hledgerDeploy ];
 
   # The build the services run, seeded from the flake input until
   # hledger-deploy has set it (see hledgerWeb above).
@@ -191,6 +173,8 @@ in
       PAPERLESS_TIME_ZONE = config.time.timeZone;
       # OCR's working files, off / like the rest (the default is /tmp).
       PAPERLESS_SCRATCH_DIR = "/var/lib/paperless/scratch";
+      # Refuse a file it already has. Paperless 3 takes duplicates otherwise.
+      PAPERLESS_CONSUMER_DELETE_DUPLICATES = true;
     };
     # A portable copy of every document and its metadata, nightly at 01:30,
     # into ~/data/paperless/export.
@@ -262,7 +246,7 @@ in
     unitConfig.RequiresMountsFor = repo;
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
-    path = [ hledger (pkgs.python3.withPackages (ps: [ ps.google-auth ps.requests ])) ];
+    path = [ pkgs.hledger (pkgs.python3.withPackages (ps: [ ps.google-auth ps.requests ])) ];
     serviceConfig = {
       Type = "oneshot";
       User = "artem";
