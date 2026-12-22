@@ -135,6 +135,13 @@ nothing happens."
 
 ;; Come to the evil side even in minibuffers
 (setq evil-want-minibuffer t)
+;; ...starting each one in insert state. Evil's own minibuffer default is
+;; buffer-local and set only when evil first enables in the buffer; Emacs
+;; reuses a minibuffer and resets its locals, so from the second prompt on
+;; (SPC ., M-x) it came up in normal state. Something masked that until the
+;; 26.11 upgrade (2026-12-21); evil itself and Emacs 30 behave the same.
+(after! evil
+  (evil-set-initial-state 'minibuffer-mode 'insert))
 
 ;; Sane motions when soft-wrap is on (don't really work)
 (use-package-hook! evil
