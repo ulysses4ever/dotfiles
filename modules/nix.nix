@@ -95,6 +95,37 @@ in
     '';
   };
 
+  # A `result` link from building a NixOS system (`nix build`, `nixos-rebuild
+  # build`) is a GC root that deleting generations doesn't free. Forgotten in
+  # Claude sessions' scratch directories, such links filled um690's 96 GB root
+  # twice: 30 GB of old systems in Nov 2026, 22 GiB in Dec 2026. Before each
+  # weekly GC, this deletes those at least 7 days old (as long as nix.gc keeps
+  # generations), unless they point at the running or booted system. Links
+  # under /nix/var/nix (profiles, generations) are left to nix.gc.
+  systemd.services.nix-gc-stale-system-links = {
+    description = "Delete week-old result links to NixOS systems that aren't running";
+    wantedBy = [ "nix-gc.service" ];
+    before = [ "nix-gc.service" ];
+    serviceConfig.Type = "oneshot";
+    path = with pkgs; [ coreutils findutils ];
+    script = ''
+      current=$(readlink -f /run/current-system)
+      booted=$(readlink -f /run/booted-system)
+      for root in /nix/var/nix/gcroots/auto/*; do
+        link=$(readlink "$root") || continue
+        case "$link" in /nix/var/nix/*) continue ;; esac
+        [ -L "$link" ] || continue
+        target=$(readlink -f "$link") || continue
+        case "$target" in /nix/store/*-nixos-system-*) ;; *) continue ;; esac
+        if [ "$target" = "$current" ] || [ "$target" = "$booted" ]; then continue; fi
+        # The link's own age: find doesn't follow it.
+        [ -n "$(find "$link" -maxdepth 0 -mtime +6)" ] || continue
+        echo "deleting $link -> $target (made $(stat -c %y "$link" | cut -d. -f1))"
+        rm -f -- "$link"
+      done
+    '';
+  };
+
   # Pushes the Doom Emacs build to the artem-dotfiles cache whenever a switch
   # changes it, on a host holding a write token in /etc/cachix-doom.env
   # (CACHIX_AUTH_TOKEN=..., root-only, outside the store). Only the paths
