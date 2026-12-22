@@ -45,7 +45,18 @@ in
         # BASH_ENV, which every non-interactive bash sources first, and the
         # Bash tool's shell is one, takes the alsa-lib entry back out of
         # LD_LIBRARY_PATH. Claude itself keeps it, for voice input.
-        claude-code = (prev.claude-code.override { inherit (pkgs) alsa-lib; }).overrideAttrs (old: {
+        #
+        # Releases come faster than even unstable takes them: 2.1.354 added
+        # Opus 5.6 while unstable still had 2.1.347 (2026-12-22). So
+        # pkgs/claude-code/manifest.zst.json, the release manifest nixpkgs'
+        # own package reads, pins a newer one while unstable's is older. To
+        # bump it: curl -fsSL https://downloads.claude.ai/claude-code-releases/$(curl -fsSL https://downloads.claude.ai/claude-code-releases/latest)/manifest.zst.json -o pkgs/claude-code/manifest.zst.json
+        claude-code =
+          let manifest = lib.importJSON ../pkgs/claude-code/manifest.zst.json;
+          in (prev.claude-code.override ({ inherit (pkgs) alsa-lib; }
+               // lib.optionalAttrs (lib.versionOlder prev.claude-code.version manifest.version) {
+                 inherit manifest;
+               })).overrideAttrs (old: {
           postInstall = (old.postInstall or "") + ''
             wrapProgram $out/bin/claude --set BASH_ENV ${claudeBashEnv}
           '';
