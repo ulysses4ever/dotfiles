@@ -155,6 +155,7 @@
       # main:
       nerd-fonts.fira-code
       nerd-fonts.ubuntu
+      nerd-fonts.symbols-only # "Symbols Nerd Font Mono": the family Emacs' nerd-icons asks for
       fira-code
       ubuntu-classic
       noto-fonts
