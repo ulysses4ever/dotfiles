@@ -97,6 +97,14 @@ in
   networking.interfaces = lib.mkForce { };
   services.avahi.allowInterfaces = lib.mkForce null;
 
+  # After resume the IPv4 address used to arrive 10-20 s after Wi-Fi associated.
+  # NetworkManager runs resolvconf synchronously, and that script's shell asks
+  # nscd (nsncd) who it is; nsncd's default 8 workers were all held by hostname
+  # lookups that cannot finish while the network is down, so each ask waited
+  # out the 5 s client timeout. With 64 a worker stays free. Shorter resolver
+  # timeouts (timeout:2 attempts:1) were measured too and did not help.
+  systemd.services.nscd.environment.NSNCD_WORKER_COUNT = "64";
+
   environment.variables.EDITOR = "vim";
 
   system.stateVersion = "26.05";
