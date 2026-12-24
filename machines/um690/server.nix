@@ -32,6 +32,8 @@
     ./edu-fetch.nix
     # The weekly job sweep, started on Friday night and checked on Saturday (2026-11-22).
     ./job-sweep.nix
+    # The weekly triage of haskell/cabal's new pull requests, on Tuesday night, into ~/Dev/cabal-notes (2026-12-08).
+    ./cabal-triage.nix
     ./brightspace-web.nix
     # ~/Dropbox on the web, mostly for the iPhone, behind Access (2026-10-31).
     ./dropbox-web.nix
