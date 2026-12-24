@@ -294,6 +294,8 @@
         email = "a.pelenitsyn@gmail.com";
       };
       branch = { autosetuprebase = "always"; };
+      # autosetuprebase only marks branches as they are set up; this covers the rest.
+      pull   = { rebase = true; };
       core   = { editor = "vi"; };
       merge  = { conflictstyle = "diff3"; };
       diff   = { colorMoved = "default"; }; github = { user = "ulysses4ever"; };
