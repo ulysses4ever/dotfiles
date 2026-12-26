@@ -415,6 +415,14 @@ With prefix arg EXTERNAL, open it in the system browser instead."
     (goto-char (match-beginning 0))
     (eval (read (current-buffer)) t)))
 
+;; Selecting text in a PDF with the mouse must not start evil's visual state,
+;; where y is evil-yank and never sees the PDF's selection. evil-collection sees
+;; to that when evil turns on in the buffer, but evil is on before the PDF mode
+;; is, and since Emacs 31 a new major mode no longer turns it off and on again.
+(add-hook! 'pdf-view-mode-hook
+  (defun +pdf-no-visual-state-h ()
+    (remove-hook 'activate-mark-hook #'evil-visual-activate-hook t)))
+
 ;; C-j and C-k flip PDF pages, as PgDn and PgUp do. Nothing in pdf-view
 ;; claims them, so they fell through to newline and kill-line.
 (map! :after pdf-view :map pdf-view-mode-map
