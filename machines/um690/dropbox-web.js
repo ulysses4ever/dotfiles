@@ -7,7 +7,10 @@
 //    of their own behind "⋯", so the names get the row's width. The buttons
 //    are moved, not copied, so dufs's handlers still find them. Whether the
 //    menu shows is up to dropbox-web.css: on a wide screen its wrapper lays out
-//    as if it were not there, and the buttons sit in the row as before.
+//    as if it were not there, and the buttons sit in the row as before;
+//  - dot files are not listed (Artem, 2026-12-25), but a search finds them, and
+//    so does their address. Not dufs's --hidden, which would also leave them
+//    out of a folder's .zip without a word.
 (() => {
   // dufs's formatFileSize is a global, which addPath looks up on every call,
   // and rows are drawn only once the page has loaded, after this script. Called
@@ -85,7 +88,12 @@
     td.append(button, menu);
   }
 
+  const searching = new URLSearchParams(location.search).has("q");
+
   const enhanceAll = () => {
+    for (const link of searching ? [] : body.querySelectorAll(".cell-name a")) {
+      if (link.textContent.trim().startsWith(".")) link.closest("tr").hidden = true;
+    }
     for (const link of body.querySelectorAll('a[target="_blank"]')) link.removeAttribute("target");
     body.querySelectorAll("td.cell-actions").forEach(enhance);
   };
