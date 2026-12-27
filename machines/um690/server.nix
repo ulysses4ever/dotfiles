@@ -135,11 +135,12 @@
     # Docker's overlay2 tree had grown to 27G on a 96G root partition, next to
     # 1.1T free here. 0710 root:root mirrors what the daemon creates itself.
     "d /mnt/data/docker 0710 root root"
+    # Here and not in the user rules below: only root can give a folder to
+    # immich. /media/immich/data isn't listed, the Immich module sets it.
+    "d /media/immich/archive 0755 immich users"
   ];
 
   systemd.user.tmpfiles.rules = [
-    "d /media/immich/data 0755 immich users"
-    "d /media/immich/archive 0755 immich users"
     "d /home/artem 0755 artem users"
     "d /home/artem/public_html 0755 artem users"
     "d /home/artem/Pictures 0755 artem users"
