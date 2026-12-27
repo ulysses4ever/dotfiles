@@ -24,4 +24,7 @@
 
   environment.localBinInPath = true;
 
+  # /tmp is scratch space: every boot starts with an empty one.
+  boot.tmp.cleanOnBoot = true;
+
 }

@@ -9,7 +9,6 @@
     ];
 
   # Firmware, power
-  boot.tmp.cleanOnBoot = true;
   boot.initrd.checkJournalingFS = false;
   hardware.enableAllFirmware = true;
   services.fwupd.enable = true;
