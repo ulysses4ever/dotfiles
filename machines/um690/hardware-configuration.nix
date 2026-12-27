@@ -24,11 +24,6 @@
       options = [ "fmask=0022" "dmask=0022" ];
     };
 
-  fileSystems."/home" =
-    { device = "/dev/disk/by-uuid/85a621ef-89ac-4abd-a08f-55d6bafd26b3";
-      fsType = "ext4";
-    };
-
   fileSystems."/mnt/data" =
     { device = "/dev/disk/by-uuid/965a71dc-f834-4f00-b888-f47df1b1e642";
       fsType = "ext4";
