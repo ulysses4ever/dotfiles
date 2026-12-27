@@ -101,6 +101,10 @@
   environment.sessionVariables = {
     NIXOS_OZONE_WL = "1";
     MOZ_ENABLE_WAYLAND = "1";
+    # X11 programs (under XWayland) look for a cursor theme called "default",
+    # which nothing here provides, and then draw the built-in X cursors. Naming
+    # the installed theme fixes that; Sway's bar and nag read this too.
+    XCURSOR_THEME = "Adwaita";
     # Java AWT assumes a reparenting WM unless told otherwise. Sway isn't one,
     # so Swing apps (NetBeans) map a window and then never paint it — you get a
     # blank rectangle. Applies to XWayland clients; harmless for native ones.
