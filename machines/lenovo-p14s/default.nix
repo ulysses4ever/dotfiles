@@ -44,8 +44,15 @@
   hardware.nvidia.modesetting.enable = true;
   # Quadro P520 is Pascal, while open drivers support archs starting with Turing (one arch later than Pascal :'-()
   hardware.nvidia.open = false;
+  # NVIDIA's current drivers (590 and later) no longer know Pascal cards and
+  # ignore this one; the 580 legacy branch is the last that drives it.
+  hardware.nvidia.package = config.boot.kernelPackages.nvidiaPackages.legacy_580;
   hardware.nvidia.prime = {
-    # Neither sync nor offload is on. Bus IDs come from lspci, under 3D or VGA.
+    # The card has no screen outputs of its own (they are all on the Intel
+    # GPU), so it can only render on request: `nvidia-offload <program>`.
+    offload.enable = true;
+    offload.enableOffloadCmd = true;
+    # Bus IDs come from lspci, under 3D or VGA.
     nvidiaBusId = "PCI:45@0:0:0";
     intelBusId = "PCI:0@0:2:0";
   };
