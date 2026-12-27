@@ -34,10 +34,6 @@ in
   # under eight or activation fails on a full ESP.
   boot.loader.systemd-boot.configurationLimit = 3;
 
-  boot.tmp.cleanOnBoot = true;
-  boot.initrd.checkJournalingFS = false;
-  hardware.enableAllFirmware = true;
-  services.fwupd.enable = true;
   # Goodix 27c6:658c fingerprint reader (libfprint's goodixmoc driver). GDM
   # runs it alongside the password prompt; polkit and su try it first. A
   # fingerprint login leaves GNOME Keyring locked, as only the password opens
@@ -47,7 +43,6 @@ in
   # password login would wait on a finger at this laptop's sensor, and a touch
   # there would let the remote session in.
   security.pam.services.sshd.fprintAuth = false;
-  powerManagement.enable = true;
 
   #######################################################################################
   #
@@ -66,30 +61,10 @@ in
 
   #######################################################################################
   #
-  #   Desktop
-  #
-
-  environment.loginShellInit = ''
-    if [ "$(tty)" = "/dev/tty1" ] ; then
-        export QT_QPA_PLATFORM=wayland
-        export MOZ_ENABLE_WAYLAND=1
-        export MOZ_WEBRENDER=1
-        export XDG_SESSION_TYPE=wayland
-        export XDG_CURRENT_DESKTOP=sway
-        export XCURSOR_THEME='Adwaita'
-        export XCURSOR_SIZE=26
-        exec sway
-    fi
-  '';
-
-  #######################################################################################
-  #
   #   Services, programs
   #
 
   services.tailscale.enable = true;
-
-  networking.networkmanager.plugins = with pkgs; [ networkmanager-openconnect ];
 
   # modules/network.nix pins wlan0 and eno1; this machine has wlp0s20f3 and no
   # builtin ethernet. NetworkManager covers DHCP, and letting avahi bind every
