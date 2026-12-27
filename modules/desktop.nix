@@ -16,6 +16,11 @@
   };
     # Enable the GNOME Desktop Environment.
   services.displayManager.gdm.enable = true;
+  # At its login screen GDM suspends an idle machine after 15 minutes, on mains
+  # too. After a reboot nobody is logged in yet, so a machine that is worked on
+  # over ssh goes to sleep: um690 did for five hours on 2026-12-27, and
+  # lenovo-p14s the same day. Suspend while logged in is not affected.
+  services.displayManager.gdm.autoSuspend = false;
   services.desktopManager.gnome  = {
     enable = true;
     extraGSettingsOverrides = ''
