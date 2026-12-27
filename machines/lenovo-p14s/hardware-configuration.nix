@@ -18,9 +18,19 @@
       fsType = "ext4";
     };
 
-  fileSystems."/boot" =
+  # The 100M ESP, shared with Windows: too small for a second kernel, so it
+  # holds the boot loaders only.
+  fileSystems."/efi" =
     { device = "/dev/disk/by-uuid/744F-80B1";
       fsType = "vfat";
+      options = [ "fmask=0077" "dmask=0077" ];
+    };
+
+  # Kernels, initrds and boot entries: the 1G XBOOTLDR partition behind /.
+  fileSystems."/boot" =
+    { device = "/dev/disk/by-uuid/2611-0B07";
+      fsType = "vfat";
+      options = [ "fmask=0077" "dmask=0077" ];
     };
 
   swapDevices =

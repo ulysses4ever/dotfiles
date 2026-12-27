@@ -23,6 +23,12 @@
   #   Boot, kernel
   #
 
+  # systemd-boot stays on the ESP (/efi); what it starts lives on the XBOOTLDR
+  # partition (/boot). See hardware-configuration.nix.
+  boot.loader.efi.efiSysMountPoint = "/efi";
+  boot.loader.systemd-boot.xbootldrMountPoint = "/boot";
+  boot.loader.systemd-boot.configurationLimit = 10;
+
   # The Windows partitions of this dual boot
   boot.supportedFilesystems = [ "ntfs" ];
 
