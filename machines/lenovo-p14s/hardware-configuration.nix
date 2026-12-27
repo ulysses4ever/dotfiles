@@ -23,11 +23,6 @@
       fsType = "vfat";
     };
 
-  fileSystems."/home" =
-    { device = "/dev/disk/by-uuid/3b58de0a-d192-46c3-b6b6-5d183bdbb521";
-      fsType = "ext4";
-    };
-
   swapDevices =
     [ { device = "/dev/disk/by-uuid/2f196385-d13d-4662-84d2-3d44f3f9e485"; }
     ];
