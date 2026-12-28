@@ -25,6 +25,12 @@
 
   # Announce myself as $hostname.local in a local network and help others to do the same
   # https://github.com/NixOS/nixpkgs/issues/98050#issuecomment-1471678276
+  # resolvconf restarts nscd each time an interface brings a resolver. At boot
+  # Ethernet, Wi-Fi, Tailscale and Docker arrive within seconds: every machine
+  # sees 5 starts, exactly systemd's default limit of 5 in 10 s, and a sixth
+  # leaves the unit failed (lenovo-p14s, 2026-12-27). The restarts are cheap.
+  systemd.services.nscd.startLimitBurst = 30;
+
   networking.networkmanager.connectionConfig."connection.mdns" = 2;
   services.resolved = {
     enable = false;
