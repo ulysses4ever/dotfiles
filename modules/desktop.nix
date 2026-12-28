@@ -66,9 +66,6 @@
     extraSessionCommands = ''
       export PATH="$HOME/.local/bin:$PATH"
     '';
-    # Where the proprietary NVIDIA driver runs a card, Sway puts up an error bar
-    # on every start unless it is told that the GPU is unsupported.
-    extraOptions = lib.optional (lib.elem "nvidia" config.services.xserver.videoDrivers) "--unsupported-gpu";
   };
   services.gnome.gnome-keyring.enable = true;
   environment.systemPackages = with pkgs; [
