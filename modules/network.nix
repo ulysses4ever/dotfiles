@@ -11,10 +11,14 @@
     #networkmanager.wifi.backend = "iwd";
     #wireless.iwd.settings.General.UseDefaultInterface = true;
 
-    useDHCP = false; # blanket true is not allowed anymore (they say)
-    #interfaces.enp0s31f6.useDHCP = true;
-    interfaces.wlan0.useDHCP = true; # fix iwd race
-    #interfaces.wlp0s20f3.useDHCP = false; # fix iwd race
+    # NetworkManager asks for addresses itself. A dhcpcd next to it, which
+    # `interfaces.wlan0.useDHCP = true` used to start, doubled the routes and
+    # logged "Address already in use" at every boot.
+    useDHCP = false;
+    # Not about DHCP: for an interface named here NixOS writes 40-wlan0.link,
+    # and that keeps the Wi-Fi card called "wlan0" instead of wlp3s0 and the
+    # like. The Wi-Fi profiles saved on um690 and lenovo-p14s are tied to it.
+    interfaces.wlan0 = { };
   };
 
   # Open ports in the firewall.
