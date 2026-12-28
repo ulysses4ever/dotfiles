@@ -44,6 +44,9 @@
 
   # Disable IPv6 in the hope to recover torrent access / XFinity port forwarding.
   networking.enableIPv6 = false;
+  # With no ::1, cupsd's default "Listen localhost:631" logs "Unable to open
+  # listen socket for address [::1]:631" at every start. Name the IPv4 address.
+  services.printing.listenAddresses = [ "127.0.0.1:631" ];
 
   services.tailscale.enable = true;
 
