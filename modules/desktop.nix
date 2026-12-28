@@ -40,6 +40,17 @@
 
   # Enable CUPS to print documents.
   services.printing.enable = true;
+  # cupsd 2.4.20 means to leave symlinked config files alone, but its fallback
+  # open() follows the link, so it tries to chown the target and fails: three
+  # "Unable to change ownership ... Bad file descriptor" errors at every start,
+  # because NixOS links /etc/cups and both config files. Upstream has the same
+  # code (2026-12). Once that line changes, this build fails: drop the override.
+  services.printing.package = pkgs.cups.overrideAttrs (old: {
+    postPatch = (old.postPatch or "") + ''
+      substituteInPlace scheduler/conf.c \
+        --replace-fail 'fd = open(filename, O_PATH);' 'fd = open(filename, O_PATH | O_NOFOLLOW);'
+    '';
+  });
 
   # Enable sound with pipewire.
   services.pulseaudio.enable = false;
