@@ -17,6 +17,14 @@ class DriveError(Exception):
     pass
 
 
+class DriveInUse(DriveError):
+    """The drive is mounted somewhere else: someone is using it."""
+
+    def __init__(self, device: str, where: str):
+        super().__init__(f"{device} is mounted at {where}")
+        self.where = where
+
+
 class Drive(Protocol):
     name: str
     root: Path  # where the drive's files are once it is mounted
@@ -129,7 +137,7 @@ class NtfsDrive:
                 self.mounted = True
                 self.unmount()  # left behind by a run that died
             else:
-                raise DriveError(f"{device} is mounted at {target}; unmount it there first")
+                raise DriveInUse(device, target)
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         options = "noatime,umask=077" + (",ro" if read_only else "")
         done = subprocess.run(["ntfs-3g", device, str(self.root), "-o", options],

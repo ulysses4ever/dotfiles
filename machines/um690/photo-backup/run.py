@@ -19,7 +19,7 @@ import manifest as manifest_module
 import vault
 from alert import AlertConfig, send_alert
 from dbdump import DbConfig, DumpFailed, make_dump
-from drive import Drive, DriveError
+from drive import Drive, DriveError, DriveInUse
 from manifest import BadName, Manifest, ManifestDamaged, dangling_links, walk
 from mirror import RUN_NAME, Changes, RsyncFailed, guard, prune_history, run_rsync
 from restoretest import RestoreConfig
@@ -47,6 +47,10 @@ STALE_LIMIT = 100       # more copies than this with other dates: something is w
 DAMAGED_LIMIT = 20      # more bad copies than this at once: suspect the hardware, replace nothing
 
 Notify = Callable[[str, str, bool], None]
+
+
+class RunSkipped(Exception):
+    """The drive is in use; nothing was written to it."""
 
 
 class RunFailed(Exception):
@@ -417,7 +421,10 @@ def _copy(p: _Prepared, base: Path, run_name: str, dry_run: bool) -> Changes:
 
 def _remount(drive: Drive, read_only: bool) -> None:
     drive.unmount()  # writes everything out, so what is read next comes from the disk
-    drive.mount(read_only=read_only)
+    try:
+        drive.mount(read_only=read_only)
+    except DriveInUse as e:  # not a skipped run any more: files were written
+        raise RunFailed(f"{e}: it was opened before the backup was done") from e
 
 
 def _run(cfg: Config, drive: Drive, force: Collection[str], now: datetime, state: dict) -> Report:
@@ -705,6 +712,11 @@ def _locked_run(cfg: Config, drive: Drive, force: tuple[str, ...], now: datetime
 
     try:
         report = _run(cfg, drive, force, now, state)
+    except DriveInUse as e:  # before anything was written; the reminder watches the drive's age
+        notify(f"{title(drive.name)}: backup skipped",
+               f"The drive is open at {e.where}. Eject it when you are done with it: it is backed up "
+               "when it is plugged in again, or tonight if it stays plugged in.", False)
+        raise RunSkipped(str(e)) from e
     except RunFailed as e:
         raise failed(str(e)) from None
     except (RsyncFailed, DriveError, BadName, ManifestDamaged, OSError) as e:

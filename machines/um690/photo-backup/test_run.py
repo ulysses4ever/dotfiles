@@ -12,10 +12,10 @@ from unittest import mock
 
 import run as runmod
 import vault
-from drive import DirDrive
+from drive import DirDrive, DriveInUse
 from manifest import Manifest
 from mirror import RsyncFailed
-from run import BACKUP_DIR, Config, DbConfig, RunFailed, Section, run, stale_drives
+from run import BACKUP_DIR, Config, DbConfig, RunFailed, RunSkipped, Section, run, stale_drives
 
 NOW = datetime(2026, 12, 27, 12, 0, 0)
 RUN = "2026-12-27_120000"
@@ -739,6 +739,49 @@ class RunTest(RunCase):
             (self.base / "SHA256SUMS").read_bytes(),
         )
         self.assertEqual(second.calls[-2:], ["mount-ro", "unmount"])
+
+
+class OpenOnTheDesktopTest(RunCase):
+    """Someone is using the drive: that is what it is there for, not a failure."""
+
+    def in_use_at_mount(self, nth):
+        real, count = self.drive.mount, [0]
+
+        def mount(read_only=False):
+            count[0] += 1
+            if count[0] == nth:
+                raise DriveInUse("/dev/sdz1", "/run/media/me/Portable")
+            real(read_only)
+
+        self.drive.mount = mount
+
+    def check_skipped(self, nth_mount):
+        self.go()
+        before, files = self.state(), tree(self.base)
+        self.notices.clear()
+        self.in_use_at_mount(nth_mount)
+        with self.assertRaises(RunSkipped):
+            self.go(now=NOW + timedelta(days=1))
+        self.assertEqual(self.state(), before)
+        self.assertEqual(tree(self.base), files)
+        self.assertFalse(self.drive.mounted)
+        [(title, body, critical)] = self.notices
+        self.assertEqual(title, "Portable: backup skipped")
+        self.assertIn("/run/media/me/Portable", body)
+        self.assertFalse(critical)
+
+    def test_open_from_the_start_skips_the_run(self):
+        self.check_skipped(1)
+
+    def test_opened_while_the_database_was_dumped_skips_the_run(self):
+        self.check_skipped(2)
+
+    def test_opened_half_way_through_the_run_is_a_failure(self):
+        self.in_use_at_mount(3)
+        with self.assertRaises(RunFailed):
+            self.go()
+        self.assertEqual(self.state()["result"], "failed")
+        self.assertTrue(self.notices[-1][2])
 
 
 class VaultSectionTest(RunCase):

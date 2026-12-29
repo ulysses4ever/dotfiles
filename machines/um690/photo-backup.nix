@@ -165,14 +165,14 @@ in
   # For RESTORE.md: ntfs-3g mounts a drive by hand, restic opens the Dropbox copy.
   environment.systemPackages = [ photoBackup pkgs.ntfs3g pkgs.restic ];
 
-  # A drive's arrival starts its run. For a drive that is already attached
-  # when this rule first applies to it, systemd starts the run at the device's
-  # next event (the first rebuild, or the close after a mount), once; later
-  # events of an attached drive start nothing. A run refuses a drive that
+  # A drive's arrival, and nothing else, starts its run: with SYSTEMD_WANTS on
+  # "change" events too, opening the drive in a file manager started one. A
+  # drive that is open on the desktop is skipped. A run refuses a drive that
   # `photo-backup adopt NAME --go` has not marked ready.
   # UDISKS_AUTO keeps a desktop automounter away from a drive the job mounts.
   services.udev.extraRules = lib.concatStrings (lib.mapAttrsToList (name: uuid: ''
-    ACTION!="remove", SUBSYSTEM=="block", ENV{ID_FS_UUID}=="${uuid}", ENV{UDISKS_AUTO}="0", TAG+="systemd", ENV{SYSTEMD_WANTS}+="photo-backup@${name}.service"
+    ACTION!="remove", SUBSYSTEM=="block", ENV{ID_FS_UUID}=="${uuid}", ENV{UDISKS_AUTO}="0", TAG+="systemd"
+    ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_UUID}=="${uuid}", ENV{SYSTEMD_WANTS}+="photo-backup@${name}.service"
   '') drives);
 
   systemd.services."photo-backup@" = lib.recursiveUpdate

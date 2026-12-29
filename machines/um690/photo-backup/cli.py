@@ -18,8 +18,8 @@ from dbdump import dumps_in
 from drive import NtfsDrive
 from manifest import BadName, Manifest
 from restoretest import dump_time, restore_test
-from run import (REMINDER_DAYS, Config, RunFailed, human_size, load_state, lock, notifier, plural,
-                 run, some, stale_drives, title, write_public)
+from run import (REMINDER_DAYS, Config, RunFailed, RunSkipped, human_size, load_state, lock,
+                 notifier, plural, run, some, stale_drives, title, write_public)
 
 DEFAULT_CONFIG = "/etc/photo-backup.json"
 
@@ -213,6 +213,9 @@ def cmd_run(cfg: Config, name: str, force: list[str], now: datetime | None) -> i
     signal.signal(signal.SIGHUP, stop)
     try:
         report = run(cfg, drive_for(cfg, name), force=force, now=now)
+    except RunSkipped as e:
+        print(f"skipped: {e}")
+        return 0
     except RunFailed as e:
         print(f"FAILED: {e}", file=sys.stderr)
         return 1

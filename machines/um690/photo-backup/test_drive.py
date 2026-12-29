@@ -102,6 +102,22 @@ class SmartTest(unittest.TestCase):
         self.assertEqual(values, {})
 
 
+class OpenElsewhereTest(unittest.TestCase):
+    def test_a_drive_that_the_desktop_has_open_is_in_use_and_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            device = Path(tmp) / "sdz1"
+            device.write_bytes(b"")
+            real = str(device.resolve())
+            disk = NtfsDrive("plus", device, Path(tmp) / "mnt")
+            with mock.patch.object(drivemod, "_mounts", lambda: [(real, "/run/media/me/Plus", "rw")]), \
+                 mock.patch.object(drivemod.subprocess, "run") as commands:
+                with self.assertRaises(drivemod.DriveInUse) as caught:
+                    disk.mount(read_only=True)
+            self.assertEqual(caught.exception.where, "/run/media/me/Plus")
+            commands.assert_not_called()
+            self.assertFalse(disk.mounted)
+
+
 class SlowWriteOutTest(unittest.TestCase):
     """After umount, ntfs-3g may hold gigabytes that a slow disk has yet to take."""
 

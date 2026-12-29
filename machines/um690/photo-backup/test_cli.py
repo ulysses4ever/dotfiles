@@ -9,6 +9,7 @@ from unittest import mock
 
 import cli
 import run
+from run import RunSkipped
 from manifest import Manifest
 
 NOW = datetime(2026, 12, 27, 12, 0, 0)
@@ -160,6 +161,15 @@ class RunCommandTest(CliCase):
                                  "--force", "archive", "--force", "immich/library"])
         self.assertEqual(code, 0)
         self.assertEqual(seen, {"force": ["archive", "immich/library"], "now": None, "drive": "plus"})
+
+
+class SkippedRunTest(CliCase):
+    def test_a_skipped_run_is_no_failure_for_systemd(self):
+        with mock.patch.object(cli, "run", side_effect=RunSkipped("the drive is open")):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = cli.main(["--config", str(self.config), "run", "plus"])
+        self.assertIn("the drive is open", out.getvalue())
+        self.assertEqual(code, 0)
 
 
 class NightlyTest(CliCase):
