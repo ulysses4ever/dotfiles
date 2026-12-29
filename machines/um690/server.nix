@@ -37,6 +37,8 @@
     ./brightspace-web.nix
     # Photos and Immich's database onto two USB drives, on plug-in (2026-12-27).
     ./photo-backup.nix
+    # smartd on the two internal disks, problems as desktop notices (2026-12-28).
+    ./disk-health.nix
     # ~/Dropbox on the web, mostly for the iPhone, behind Access (2026-10-31).
     ./dropbox-web.nix
     # The family's books (hledger-web) and receipts (Paperless) at money. and
