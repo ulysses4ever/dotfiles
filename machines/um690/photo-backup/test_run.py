@@ -973,14 +973,14 @@ class DumpTest(RunCase):
 
 
 class ReminderTest(RunCase):
-    def test_reminder_names_drive_older_than_35_days(self):
+    def test_reminder_names_drive_older_than_90_days(self):
         cfg = Config(self.cfg.sections, {"portable": "A", "plus": "B", "never": "C"},
                      self.cfg.state_dir, self.cfg.mount_root, None, None)
         self.cfg.state_dir.mkdir(parents=True)
-        for name, age in (("portable", 35), ("plus", 36)):
+        for name, age in (("portable", 90), ("plus", 91)):
             (cfg.state_dir / f"{name}.json").write_text(json.dumps(
                 {"last_success": (NOW - timedelta(days=age)).isoformat()}))
-        self.assertEqual(stale_drives(cfg, NOW), {"plus": 36, "never": None})
+        self.assertEqual(stale_drives(cfg, NOW), {"plus": 91, "never": None})
 
 
 if __name__ == "__main__":

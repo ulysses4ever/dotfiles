@@ -80,21 +80,21 @@ class StatusTest(CliCase):
 class ReminderTest(CliCase):
     def test_reminder_is_quiet_when_drives_are_fresh(self):
         self.set_state("portable", 3)
-        self.set_state("plus", 35)
+        self.set_state("plus", 90)
         self.assertEqual(self.call("reminder")[0], 0)
         self.assertEqual(self.notices, [])
 
     def test_reminder_notifies_and_exits_1_for_a_stale_drive(self):
         self.set_state("portable", 3)
-        self.set_state("plus", 40)
+        self.set_state("plus", 95)
         code, out = self.call("reminder")
         self.assertEqual(code, 1)
         self.assertEqual(len(self.notices), 1)
         title, body, critical = self.notices[0]
-        self.assertEqual(title, "Plus: no backup for 40 days")
+        self.assertEqual(title, "Plus: no backup for 95 days")
         self.assertIn("Plug it in", body)
         # the heading of the issue stays the same from day to day
-        self.assertEqual(self.alerts, ["Plus: no backup for over 35 days"])
+        self.assertEqual(self.alerts, ["Plus: no backup for over 90 days"])
 
     def test_a_failure_that_still_stands_is_sent_again(self):
         """GitHub may have been out of reach, or nobody logged in, when it happened."""

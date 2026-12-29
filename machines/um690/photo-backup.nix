@@ -203,7 +203,7 @@ in
     timerConfig.OnCalendar = "03:30";
   };
 
-  # Fails, with a notice, while a drive has had no backup for 35 days. Also sends
+  # Fails, with a notice, while a drive has had no backup for 90 days. Also sends
   # out failures that still stand, in case GitHub was out of reach at the time.
   systemd.services.photo-backup-reminder = {
     description = "Remind about a backup drive that has not been plugged in";

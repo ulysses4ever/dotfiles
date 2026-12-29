@@ -40,7 +40,7 @@ FRESH = "immich/db/fresh"
 RESERVED = (SUMS, MANIFEST, LAST_BACKUP, ADOPTED, GUIDE)
 
 FULL_REREAD_DAYS = 90
-REMINDER_DAYS = 35
+REMINDER_DAYS = 90
 SPACE_MARGIN = 1 << 30
 MTIME_SLACK_NS = 1_000  # NTFS keeps times to 100 ns
 STALE_LIMIT = 100       # more copies than this with other dates: something is wrong, stop
