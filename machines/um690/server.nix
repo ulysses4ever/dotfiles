@@ -35,6 +35,8 @@
     # The weekly triage of haskell/cabal's new pull requests, on Tuesday night, into ~/Dev/cabal-notes (2026-12-08).
     ./cabal-triage.nix
     ./brightspace-web.nix
+    # Photos and Immich's database onto two USB drives, on plug-in (2026-12-27).
+    ./photo-backup.nix
     # ~/Dropbox on the web, mostly for the iPhone, behind Access (2026-10-31).
     ./dropbox-web.nix
     # The family's books (hledger-web) and receipts (Paperless) at money. and
