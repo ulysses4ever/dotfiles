@@ -44,6 +44,8 @@
     # The family's books (hledger-web) and receipts (Paperless) at money. and
     # paperless.pelenitsyn.site, replacing AndroMoney (2026-10-17).
     ./finance.nix
+    # Receipt photos read by Claude for the books' add form (2026-12-30).
+    ./receipt-reader.nix
   ];
 
   # Disable IPv6 in the hope to recover torrent access / XFinity port forwarding.

@@ -41,7 +41,9 @@ let
   # checkout and restarts them for, without a system rebuild; the build
   # from the flake input hledger-src only seeds the profile when there is
   # none yet (a fresh machine), so the flake input need not follow every
-  # commit. Rolling back is the profile's: see hledger-deploy.
+  # commit. Rolling back is the profile's: see hledger-deploy. The build in
+  # the profile may thus be older than this file, and the family's service
+  # starts through hledger-web-start.sh, which allows for that.
   hledgerWeb = import ./hledger-web.nix { inherit pkgs; src = inputs.hledger-src; };
   hledgerProfile = "/nix/var/nix/profiles/hledger-web";
   hledgerDeploy = pkgs.writeShellApplication {
@@ -52,7 +54,9 @@ let
       # (~/Dev/hledger unless given), run its own tests, make it the build
       # the services run, and restart them. Takes the nixpkgs of the running
       # system, so the build matches what the tests saw and nothing else is
-      # built. To go back one build:
+      # built. To go back one build (safe also to one from before
+      # --receipt-reader: hledger-web-start.sh leaves the option out for a
+      # build that does not know it, and only the camera button goes):
       #   sudo nix-env -p ${hledgerProfile} --rollback
       #   sudo systemctl restart hledger-web-family hledger-showroom
       src=$(realpath "''${1:-/home/artem/Dev/hledger}")
@@ -112,6 +116,12 @@ in
       Environment = [ "XDG_CACHE_HOME=/run/hledger-web/cache" ];
       ExecStartPre = "${pkgs.coreutils}/bin/install -d -m 0700 /run/hledger-web/cache";
       ExecStart = lib.escapeShellArgs [
+        # Adds --receipt-reader=<the next argument> at the end, if the build
+        # knows the option. That is the add form's camera button: the photo
+        # goes through this client to the unit in receipt-reader.nix, which
+        # has the network and the login.
+        "${pkgs.bash}/bin/bash" "${./hledger-web-start.sh}"
+        "${pkgs.python3}/bin/python3 ${./receipt-reader-client.py}"
         "${hledgerProfile}/bin/hledger-web"   # (the profile: see hledgerWeb above)
         "--serve"                      # web UI and JSON API
         "--allow=add"                  # family members can only append
