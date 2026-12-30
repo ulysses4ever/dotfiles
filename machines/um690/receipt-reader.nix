@@ -52,9 +52,10 @@ in
       Environment = [ "HOME=/home/artem" "RECEIPT_MODEL=sonnet"
         # `on` lets a complete answer of the rules go out without waiting for
         # Claude; `shadow` always gives Claude's answer and logs what the rules
-        # would have said; `off` leaves them out. In shadow until the journal
-        # has shown how often the rules are right.
-        "RECEIPT_RULES=shadow"
+        # would have said; `off` leaves them out. On, though the rules can be
+        # wrong, as the form offers the way out: their answer is marked as
+        # quick, and the person can ask for Claude's reading instead.
+        "RECEIPT_RULES=on"
         "RECEIPT_RULES_PROGRAM=${./receipt-rules.py}"
       ];
       ExecStart = "${pkgs.python3}/bin/python3 ${./receipt-reader.py}";

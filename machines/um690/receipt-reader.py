@@ -6,8 +6,10 @@ unit in receipt-reader.nix runs this once for each connection to its socket.
 Two readers start together: `claude -p`, and a local program of text recognition
 and rules (receipt-rules.py), which is faster but often gives up. A complete
 answer from the rules goes out at once, and Claude is then heard out only to
-log how the two compare; otherwise the answer is Claude's. The journal gets one
-line for each reading, with names of fields and never a value.
+log how the two compare; otherwise the answer is Claude's. The rules can be
+wrong, so their answer is marked `"quick": true`, and the form offers to try
+again: that request has `"thorough": true` and is for Claude alone. The journal
+gets one line for each reading, with names of fields and never a value.
 
 The photo goes to Claude in the message itself, so it needs no tool to see it.
 The receipt is untrusted: Claude gets no tools at all, and hledger-web checks
@@ -270,7 +272,7 @@ def rules_fate(rules, answer):
     return "; rules complete, " + (f"differ on {', '.join(differ)}" if differ else "agree")
 
 
-def choose(claude, rules, mode, events):
+def choose(claude, rules, mode, thorough, events):
     """Give the first answer that will do, then tell the journal about both."""
     start = time.monotonic()
     waiting = {claude, rules} - {None}
@@ -283,13 +285,13 @@ def choose(claude, rules, mode, events):
                 answer = claude_answer(claude.outcome)
                 give(answer)
                 with contextlib.suppress(Exception):  # it is answered, whatever happens now
-                    say(f"claude {took}{rules_fate(rules, answer)}")
+                    say(f"claude {took}{'; asked again' if thorough else rules_fate(rules, answer)}")
                 return
         elif mode == "on":
             with contextlib.suppress(Failed):
                 answer, missing = rules_answer(rules.outcome)
                 if not missing:
-                    give(answer)
+                    give({**answer, "quick": True})
                     with contextlib.suppress(Exception):
                         if claude in waiting:
                             events.get()
@@ -308,7 +310,8 @@ def read_receipt(data, request):
     except (KeyError, TypeError, ValueError, AttributeError) as e:
         raise Failed(f"a request that makes no sense ({type(e).__name__})")
     program = os.environ.get("RECEIPT_RULES_PROGRAM")
-    mode = os.environ.get("RECEIPT_RULES", "on") if program else "off"
+    thorough = request.get("thorough") is True
+    mode = os.environ.get("RECEIPT_RULES", "on") if program and not thorough else "off"
     events = queue.SimpleQueue()
     # A directory of its own only so that nothing of the home is the current one.
     with tempfile.TemporaryDirectory(prefix="receipt-", ignore_cleanup_errors=True) as directory:
@@ -318,7 +321,7 @@ def read_receipt(data, request):
             runs.append(Run([sys.executable, program], data,
                             float(os.environ.get("RECEIPT_RULES_TIMEOUT", "6")), directory, events))
         try:
-            choose(runs[0], runs[1] if len(runs) > 1 else None, mode, events)
+            choose(runs[0], runs[1] if len(runs) > 1 else None, mode, thorough, events)
         finally:
             for run in runs:
                 run.stop()

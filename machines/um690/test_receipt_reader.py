@@ -205,7 +205,8 @@ class ReaderTest(ReaderCase):
 class BothReadersTest(ReaderCase):
     """Claude and the rules program, started together."""
 
-    COMPLETE = {**ANSWER, "note": ""}
+    COMPLETE = {**ANSWER, "note": ""}  # what the rules program says
+    QUICK = {**COMPLETE, "quick": True}  # what the caller gets of it
     CLAUDE = r"claude answered in [0-9]+\.[0-9] s"
     RULES = r"rules answered in [0-9]+\.[0-9] s"
 
@@ -242,13 +243,13 @@ class BothReadersTest(ReaderCase):
 
     def test_complete_rules_answer(self):
         done = self.read("sleep 1; " + self.good(), **self.rules(self.complete()))
-        self.assert_answered(done, self.COMPLETE, self.RULES + "; claude agrees")
+        self.assert_answered(done, self.QUICK, self.RULES + "; claude agrees")
 
     def test_the_mode_is_on_unless_set(self):
         env = self.rules(self.complete())
         del env["RECEIPT_RULES"]
         done = self.read("sleep 1; " + self.good(), **env)
-        self.assert_answered(done, self.COMPLETE, self.RULES + "; claude agrees")
+        self.assert_answered(done, self.QUICK, self.RULES + "; claude agrees")
 
     def test_what_claude_differs_on(self):
         for theirs, line in (({"category": "expenses:car:gas"}, "differs on category"),
@@ -258,18 +259,18 @@ class BothReadersTest(ReaderCase):
                              ({"account": ""}, "agrees")):
             with self.subTest(theirs):
                 done = self.read("sleep 1; " + self.good(**theirs), **self.rules(self.complete()))
-                self.assert_answered(done, self.COMPLETE, f"{self.RULES}; claude {line}")
+                self.assert_answered(done, self.QUICK, f"{self.RULES}; claude {line}")
 
     def test_complete_rules_then_claude_fails(self):
         for then, line in (("sleep 1; echo 'no network' >&2; exit 1", "claude exited with 1: no network"),
                            ("sleep 15", "claude took more than 2 s")):
             with self.subTest(then):
                 done = self.read(then, **self.rules(self.complete(), RECEIPT_TIMEOUT="2"))
-                self.assert_answered(done, self.COMPLETE, f"{self.RULES}; claude did not answer: {line}")
+                self.assert_answered(done, self.QUICK, f"{self.RULES}; claude did not answer: {line}")
 
     def test_claude_fails_before_the_rules_are_complete(self):
         done = self.read("echo 'no network' >&2; exit 1", **self.rules("time.sleep(1); " + self.complete()))
-        self.assert_answered(done, self.COMPLETE,
+        self.assert_answered(done, self.QUICK,
                              self.RULES + "; claude did not answer: claude exited with 1: no network")
 
     def test_incomplete_rules(self):
@@ -338,6 +339,26 @@ class BothReadersTest(ReaderCase):
                 self.assert_answered(self.read("sleep 1; " + self.good(), **env), ANSWER, self.CLAUDE)
                 self.assertFalse((self.tmp / "rules-stdin").exists())
 
+    def test_a_thorough_request_is_for_claude_alone(self):
+        request = {**REQUEST, "thorough": True}
+        unset = self.rules(self.complete())
+        del unset["RECEIPT_RULES_PROGRAM"]
+        for env in (*(self.rules(self.complete(), mode) for mode in ("on", "shadow", "off")), unset):
+            with self.subTest(env):
+                done = self.read("sleep 1; " + self.good(), request, **env)
+                self.assert_answered(done, ANSWER, self.CLAUDE + "; asked again")
+                self.assertFalse((self.tmp / "rules-stdin").exists())
+        done = self.read("echo 'no network' >&2; exit 1", request, **self.rules(self.complete()))
+        self.assert_failed(done)
+        self.assertEqual(done.stderr, b"receipt-reader: claude exited with 1: no network\n")
+
+    def test_only_true_is_thorough(self):
+        for value in (False, None, 1, "true", ""):
+            with self.subTest(value):
+                done = self.read("sleep 1; " + self.good(), {**REQUEST, "thorough": value},
+                                 **self.rules(self.complete()))
+                self.assert_answered(done, self.QUICK, self.RULES + "; claude agrees")
+
     def test_a_fast_answer_ends_the_connection_and_claude_is_heard_out(self):
         # As in the unit: stdin and stdout are one connected socket.
         ours, theirs = socket.socketpair()
@@ -352,7 +373,7 @@ class BothReadersTest(ReaderCase):
             got = b"".join(iter(lambda: ours.recv(65536), b""))  # up to end-of-file
             self.assertFalse((self.tmp / "claude-done").exists())
             self.assertIsNone(reader.poll())
-            self.assertEqual(json.loads(got), self.COMPLETE)
+            self.assertEqual(json.loads(got), self.QUICK)
             ours.close()  # the caller is gone, which must not matter
             err = reader.stderr.read()
         self.assertEqual(reader.returncode, 0)
@@ -365,7 +386,7 @@ class BothReadersTest(ReaderCase):
                               stderr=subprocess.PIPE, env=env) as reader:
             reader.stdin.write(json.dumps(REQUEST).encode())
             reader.stdin.close()
-            self.assertEqual(json.loads(reader.stdout.read()), self.COMPLETE)
+            self.assertEqual(json.loads(reader.stdout.read()), self.QUICK)
             self.assertFalse((self.tmp / "claude-done").exists())
             self.assert_journal(reader.stderr.read(), self.RULES + "; claude agrees")
         self.assertEqual(reader.returncode, 0)
