@@ -70,9 +70,7 @@ let
       { name = "julia-archive"; source = "${pictures}/julia-archive"; drives = julias; }
       # library/<person>: each person's folder goes to that person's drives. A
       # folder that is not named here, a new account's, goes to all four.
-      # FOR NOW her folder stays on his two drives as well, until her own two
-      # are filled and checked. Then: julia = julias.
-      (immichFolder "library" // { only_on = { artem = artems; julia = julias ++ artems; }; })
+      (immichFolder "library" // { only_on = { artem = artems; julia = julias; }; })
       (immichFolder "profile")
       (immichFolder "upload")
       # Immich's own nightly dumps, 14 of them, 216 MB each. One that Immich
@@ -80,8 +78,7 @@ let
       # drive's history for 90 days like any other file.
       { name = "immich/db/nightly"; source = "${immich}/backups"; require = [ ".immich" ]; }
       # Waiting to go into Immich; the folder is meant to disappear.
-      # FOR NOW on all four, like her folder above. Then: drives = julias.
-      { name = "julia-to-upload"; source = "${pictures}/julia-to-upload"; optional = true; }
+      { name = "julia-to-upload"; source = "${pictures}/julia-to-upload"; optional = true; drives = julias; }
     ];
     # Encrypted on the way to the drives (restic). rclone's crypt cannot take
     # names over 143 bytes, and Dropbox has some.
