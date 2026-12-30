@@ -95,11 +95,11 @@
     "hledger-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1798664157,
-        "narHash": "sha256-7owso1UkVmPpt9CbTXS8oY+D12ad7yva8LvjgF+BOBs=",
+        "lastModified": 1798671346,
+        "narHash": "sha256-XxfmyV29J+Mkz29MQpPygUMHwtQ64DTY4GdamNlZKQY=",
         "ref": "web-mobile",
-        "rev": "bee2cd1125c783481defff181ab0d17c3ba4d7bb",
-        "revCount": 16597,
+        "rev": "dd1959181242dbf5a13bfca2f642c08ce2c10471",
+        "revCount": 16598,
         "type": "git",
         "url": "file:///home/artem/Dev/hledger"
       },
