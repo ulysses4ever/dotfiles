@@ -8,10 +8,10 @@
 # which runs `claude -p` with artem's login on that one photo and prints the
 # answer. No key and no separate account.
 #
-# Anything can be printed on a receipt, so the run is fenced in: --restricted
-# and Read as the only tool leave it the directory with the photo and nothing
-# else, and hledger-web checks each field of the answer. The photo is only
-# ever in the unit's private /tmp, in memory, and goes with it.
+# Anything can be printed on a receipt, so the run is fenced in: Claude is
+# handed the photo in the message and has no tools at all, and hledger-web
+# checks each field of the answer. The photo is only ever in memory, never in
+# a file.
 #
 # The socket is for the group finance-web, like hledger-web's own.
 # `journalctl -u 'receipt-reader@*'` says why a reading failed.
@@ -50,8 +50,9 @@
       RuntimeMaxSec = 35;
       TimeoutStopSec = 5;
       NoNewPrivileges = true;
-      # "disconnected": a tmpfs of its own, where `true` would be a directory
-      # on the disk. A tmpfs can still be swapped out, so no swap either.
+      # Nothing of a reading on the disk: "disconnected" is a tmpfs of its own
+      # for what Claude Code may put in /tmp, where `true` would be a directory
+      # on the disk; and no swap, as the photo is in the processes' memory.
       PrivateTmp = "disconnected";
       MemorySwapMax = 0;
     };

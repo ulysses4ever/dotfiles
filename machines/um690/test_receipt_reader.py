@@ -63,7 +63,7 @@ class ReaderTest(unittest.TestCase):
         fake.write_text("#!/bin/sh\n"
                         f'printf "%s\\0" "$@" > "{self.tmp}/args"\n'
                         f'cat > "{self.tmp}/stdin"\n'
-                        f'for f in *; do echo "$f"; cat "$f"; done > "{self.tmp}/seen"\n'
+                        f'ls -A > "{self.tmp}/seen"\n'
                         f"{then}\n")
         fake.chmod(0o755)
         clean = {k: v for k, v in os.environ.items() if not k.startswith("RECEIPT_")}
@@ -74,9 +74,13 @@ class ReaderTest(unittest.TestCase):
             env={**clean, "PATH": f"{self.tmp}:{os.environ['PATH']}", "TMPDIR": str(self.scratch), **env})
 
     def printing(self, result):
-        """A shell command for the fake claude: print this result."""
-        (self.tmp / "result").write_text(json.dumps(result))
-        return f'cat "{self.tmp}/result"'
+        """A shell command for the fake claude: print a stream that ends so."""
+        (self.tmp / "stream").write_text("\n".join([
+            json.dumps({"type": "system", "subtype": "init", "tools": []}),
+            "not JSON", "[1]",
+            json.dumps({"type": "assistant", "message": {"content": "GIANT, 37.36"}}),
+            json.dumps({"type": "result", **result})]) + "\n")
+        return f'cat "{self.tmp}/stream"'
 
     def good(self):
         return self.printing({"is_error": False, "subtype": "success", "result": "",
@@ -94,21 +98,27 @@ class ReaderTest(unittest.TestCase):
     def test_passes_the_fences(self):
         self.read(self.good())
         args = (self.tmp / "args").read_text().split("\0")[:-1]
-        for flag in ("-p", "--restricted", "--strict-mcp-config", "--no-session-persistence"):
+        for flag in ("-p", "--restricted", "--strict-mcp-config", "--no-session-persistence", "--verbose"):
             self.assertIn(flag, args)
-        for flag, value in (("--tools", "Read"), ("--permission-mode", "dontAsk"),
-                            ("--model", "sonnet"), ("--output-format", "json")):
+        for flag, value in (("--tools", ""), ("--permission-mode", "dontAsk"), ("--model", "sonnet"),
+                            ("--input-format", "stream-json"), ("--output-format", "stream-json")):
             self.assertEqual(args[args.index(flag) + 1], value)
         schema = json.loads(args[args.index("--json-schema") + 1])
         self.assertEqual(set(schema["required"]), set(ANSWER))
         self.assertIs(schema["additionalProperties"], False)
 
-    def test_the_prompt_goes_in_on_stdin_not_in_the_arguments(self):
+    def test_photo_and_prompt_go_in_on_stdin_not_in_the_arguments(self):
         # Every local user can read a process's arguments.
         self.read(self.good())
-        self.assertEqual((self.tmp / "stdin").read_text(), load_reader().build_prompt(REQUEST))
+        stdin = (self.tmp / "stdin").read_text()
+        self.assertEqual((stdin.count("\n"), stdin[-1]), (1, "\n"))
+        self.assertEqual(json.loads(stdin), {"type": "user", "message": {"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                         "data": REQUEST["image"]}},
+            {"type": "text", "text": load_reader().build_prompt(REQUEST)}]}})
         args = (self.tmp / "args").read_text()
-        for private in ("Giant", "Corner Shop", "liabilities:visa", "expenses:", "4417", "9021"):
+        for private in ("Giant", "Corner Shop", "liabilities:visa", "expenses:", "4417", "9021",
+                        REQUEST["image"], "Read the attached photo"):
             self.assertNotIn(private, args)
 
     def test_the_currency_is_one_of_those_sent(self):
@@ -135,9 +145,10 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(json.loads(done.stdout), ANSWER)
         self.assert_nothing_left()
 
-    def test_claude_starts_beside_the_photo_and_nothing_else(self):
-        self.read(self.good())
-        self.assertEqual((self.tmp / "seen").read_bytes(), b"receipt.jpg\n" + PHOTO)
+    def test_claude_starts_in_an_empty_directory(self):
+        self.read(self.good() + f'; pwd > "{self.tmp}/cwd"')
+        self.assertEqual((self.tmp / "seen").read_text(), "")
+        self.assertEqual(Path((self.tmp / "cwd").read_text().strip()).parent, self.scratch.resolve())
 
     def test_claude_fails(self):
         self.assert_failed(self.read('echo "no network" >&2; exit 1'))
@@ -160,6 +171,14 @@ class ReaderTest(unittest.TestCase):
         # What the model said of the receipt stays out of the journal.
         self.assertNotIn(b"GIANT", done.stderr)
 
+    def test_a_stream_without_a_result(self):
+        for then in ("""echo '{"type": "assistant", "message": "GIANT"}'""", "echo GIANT", ":"):
+            with self.subTest(then):
+                done = self.read(then + "; echo 'no network' >&2")
+                self.assert_failed(done)
+                self.assertIn(b"no network", done.stderr)
+                self.assertNotIn(b"GIANT", done.stderr)
+
     def test_claude_is_slow(self):
         # `sleep` is claude's child here: it must not keep the reader waiting either.
         start = time.monotonic()
@@ -168,7 +187,8 @@ class ReaderTest(unittest.TestCase):
 
     def test_a_request_that_makes_no_sense(self):
         self.assert_failed(self.read(self.good(), request={"media_type": "image/jpeg"}))
-        self.assert_failed(self.read(self.good(), request={**REQUEST, "media_type": "../../x"}))
+        self.assert_failed(self.read(self.good(), request={**REQUEST, "media_type": "image/gif"}))
+        self.assert_failed(self.read(self.good(), request={**REQUEST, "image": "not base64!"}))
         # Half of a surrogate pair: valid JSON, but not text that can be passed on.
         self.assert_failed(self.read(self.good(), request={**REQUEST, "payees": [{"name": "\ud800"}]}))
         self.assertFalse((self.tmp / "args").exists())
@@ -179,7 +199,7 @@ class PromptTest(unittest.TestCase):
         lines = load_reader().build_prompt(REQUEST).splitlines()
         prompt = "\n".join(lines)
         self.assertIn("2026-12-30", prompt)
-        self.assertIn("receipt.jpg", prompt)
+        self.assertNotIn("receipt.jpg", prompt)
         self.assertIn("expenses:car:gas", lines)
         self.assertIn("Giant | expenses:food:groceries", lines)
         self.assertIn("Corner Shop", lines)
