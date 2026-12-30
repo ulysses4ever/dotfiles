@@ -16,7 +16,8 @@
     nix-doom-emacs-unstraightened.inputs.nixpkgs.follows = "";
     # hledger-web with the phone layout, from the local checkout of our fork
     # until upstream has it (machines/um690/finance.nix). The lock pins the
-    # commit; `nix flake update hledger-src` takes the branch's latest.
+    # commit the services run; `hledger-deploy` moves it to the branch's latest,
+    # tested, and switches the system to it.
     hledger-src.url = "git+file:///home/artem/Dev/hledger?ref=web-mobile";
     hledger-src.flake = false;
   };

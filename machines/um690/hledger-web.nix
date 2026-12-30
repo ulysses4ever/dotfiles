@@ -8,8 +8,7 @@
 # which only matters to `hledger help`.
 #
 # src is a checkout (a path) or the flake input hledger-src; finance.nix
-# builds the latter as the fallback the services start from until
-# hledger-deploy has run (see there).
+# builds the latter, and that build is what the services run.
 { pkgs, src }:
 let
   hlib = pkgs.haskell.lib;

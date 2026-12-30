@@ -36,61 +36,25 @@ let
   showroomDir = "/home/artem/data/showroom";
   showroomSocket = "/run/hledger-showroom/web.sock";
 
-  # hledger-web itself comes from our fork (hledger-web.nix). The services
-  # run the build in the profile below, which `hledger-deploy` sets from the
-  # checkout and restarts them for, without a system rebuild; the build
-  # from the flake input hledger-src only seeds the profile when there is
-  # none yet (a fresh machine), so the flake input need not follow every
-  # commit. Rolling back is the profile's: see hledger-deploy. The build in
-  # the profile may thus be older than this file, and the family's service
-  # starts through hledger-web-start.sh, which allows for that.
+  # hledger-web itself comes from our fork (hledger-web.nix), at the commit
+  # that flake.lock pins for the input hledger-src. The services run exactly
+  # that build; `hledger-deploy` moves the pin to the fork's latest commit and
+  # switches the system to it (hledger-deploy.sh, which also says how to go
+  # back).
   hledgerWeb = import ./hledger-web.nix { inherit pkgs; src = inputs.hledger-src; };
-  hledgerProfile = "/nix/var/nix/profiles/hledger-web";
   hledgerDeploy = pkgs.writeShellApplication {
     name = "hledger-deploy";
-    runtimeInputs = [ pkgs.nix pkgs.git pkgs.coreutils pkgs.systemd ];
-    text = ''
-      # hledger-deploy [CHECKOUT]: build hledger-web from the fork's checkout
-      # (~/Dev/hledger unless given), run its own tests, make it the build
-      # the services run, and restart them. Takes the nixpkgs of the running
-      # system, so the build matches what the tests saw and nothing else is
-      # built. To go back one build (safe also to one from before
-      # --receipt-reader: hledger-web-start.sh leaves the option out for a
-      # build that does not know it, and only the camera button goes):
-      #   sudo nix-env -p ${hledgerProfile} --rollback
-      #   sudo systemctl restart hledger-web-family hledger-showroom
-      src=$(realpath "''${1:-/home/artem/Dev/hledger}")
-      echo "hledger-deploy: building from $src ($(git -C "$src" log --oneline -1 2>/dev/null || echo "not a git checkout"))"
-      out=$(nix-build --no-out-link --expr "import ${./hledger-web.nix} { pkgs = import ${pkgs.path} {}; src = \"$src\"; }")
-      log=$(mktemp)
-      echo "hledger-deploy: testing $out"
-      if ! "$out/bin/hledger-web" --test >"$log" 2>&1; then
-        tail -n 40 "$log"
-        echo "hledger-deploy: the tests failed; nothing deployed (log: $log)"
-        exit 1
-      fi
-      grep -c '✔' "$log" | sed 's/^/hledger-deploy: tests passed: /'
-      rm -f "$log"
-      sudo nix-env -p ${hledgerProfile} --set "$out"
-      sudo nix-env -p ${hledgerProfile} --delete-generations +5 >/dev/null 2>&1 || true
-      sudo systemctl restart hledger-web-family hledger-showroom
-      sleep 1
-      systemctl is-active hledger-web-family hledger-showroom | sed 's/^/hledger-deploy: /'
-      echo "hledger-deploy: running $(readlink -f ${hledgerProfile})"
-    '';
+    # sudo and nixos-rebuild are the system's own, from the caller's PATH.
+    runtimeInputs = [ pkgs.nix pkgs.git pkgs.jq pkgs.coreutils pkgs.systemd ];
+    text = builtins.readFile ./hledger-deploy.sh;
   };
 in
 {
   # hledger-web here is stock, for the command line; the services run our fork.
   environment.systemPackages = [ pkgs.hledger pkgs.hledger-ui pkgs.hledger-web hledgerDeploy ];
 
-  # The build the services run, seeded from the flake input until
-  # hledger-deploy has set it (see hledgerWeb above).
-  system.activationScripts.hledgerWebProfile.text = ''
-    if [ ! -e ${hledgerProfile} ]; then
-      ${config.nix.package}/bin/nix-env -p ${hledgerProfile} --set ${hledgerWeb}
-    fi
-  '';
+  # By a name of its own, for hledger-deploy to build and test before a switch.
+  system.build.hledger-web = hledgerWeb;
 
   users.groups.finance-web = { };
 
@@ -116,13 +80,7 @@ in
       Environment = [ "XDG_CACHE_HOME=/run/hledger-web/cache" ];
       ExecStartPre = "${pkgs.coreutils}/bin/install -d -m 0700 /run/hledger-web/cache";
       ExecStart = lib.escapeShellArgs [
-        # Adds --receipt-reader=<the next argument> at the end, if the build
-        # knows the option. That is the add form's camera button: the photo
-        # goes through this client to the unit in receipt-reader.nix, which
-        # has the network and the login.
-        "${pkgs.bash}/bin/bash" "${./hledger-web-start.sh}"
-        "${pkgs.python3}/bin/python3 ${./receipt-reader-client.py}"
-        "${hledgerProfile}/bin/hledger-web"   # (the profile: see hledgerWeb above)
+        "${hledgerWeb}/bin/hledger-web"
         "--serve"                      # web UI and JSON API
         "--allow=add"                  # family members can only append
         "--socket=${socket}"
@@ -134,6 +92,9 @@ in
         # The family's own look on top of the built-in one, versioned with the
         # books; hledger-web reads it on every request, so edits need no restart.
         "--css=${repo}/web.css"
+        # The add form's camera button: the photo goes through this client to
+        # the unit in receipt-reader.nix, which has the network and the login.
+        "--receipt-reader=${pkgs.python3}/bin/python3 ${./receipt-reader-client.py}"
       ];
       Restart = "on-failure";
       RestartSec = 5;
@@ -298,7 +259,7 @@ in
         "${pkgs.bash}/bin/sh -c 'test -s ${showroomDir}/showroom.journal || ${pkgs.python3}/bin/python3 ${./showroom-sample.py} ${showroomDir}/showroom.journal'"
       ];
       ExecStart = lib.escapeShellArgs [
-        "${hledgerProfile}/bin/hledger-web"
+        "${hledgerWeb}/bin/hledger-web"
         "--serve"
         "--allow=add"
         "--showroom"
