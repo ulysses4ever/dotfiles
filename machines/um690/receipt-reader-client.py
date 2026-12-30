@@ -3,7 +3,7 @@
 hledger-web's --receipt-reader command on um690: stdin goes to the socket, the
 reply to stdout. The family's site is sealed off from the network and from
 Claude's login; this socket is all it needs. An empty reply is how a failed
-reading, or a third one at a time, shows here: exit 1. The reasons are in
+reading, or one too many at a time, shows here: exit 1. The reasons are in
 `journalctl -u 'receipt-reader@*'`. An argument names another socket.
 """
 

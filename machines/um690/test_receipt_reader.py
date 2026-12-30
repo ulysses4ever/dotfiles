@@ -1,4 +1,4 @@
-"""The receipt reader and its client, with a stand-in for `claude`.
+"""The receipt reader and its client, with stand-ins for `claude` and the rules.
 
 Run from this directory: python3 -m unittest test_receipt_reader
 """
@@ -7,6 +7,7 @@ import base64
 import importlib.util
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -46,7 +47,7 @@ def load_reader():
     return module
 
 
-class ReaderTest(unittest.TestCase):
+class ReaderCase(unittest.TestCase):
     """receipt-reader.py as a program, the way the unit runs it."""
 
     def setUp(self):
@@ -56,9 +57,9 @@ class ReaderTest(unittest.TestCase):
         self.scratch = self.tmp / "scratch"
         self.scratch.mkdir()
 
-    def read(self, then, request=None, **env):
-        """Run the reader; `then` is what the fake claude does once it has
-        recorded its arguments, its stdin and the files it was started beside."""
+    def prepare(self, then, **env):
+        """The reader's environment; `then` is what the fake claude does once it
+        has recorded its arguments, its stdin and the files it was started beside."""
         fake = self.tmp / "claude"
         fake.write_text("#!/bin/sh\n"
                         f'printf "%s\\0" "$@" > "{self.tmp}/args"\n'
@@ -67,11 +68,13 @@ class ReaderTest(unittest.TestCase):
                         f"{then}\n")
         fake.chmod(0o755)
         clean = {k: v for k, v in os.environ.items() if not k.startswith("RECEIPT_")}
+        return {**clean, "PATH": f"{self.tmp}:{os.environ['PATH']}", "TMPDIR": str(self.scratch), **env}
+
+    def read(self, then, request=None, **env):
         return subprocess.run(
             [sys.executable, str(READER)],
             input=json.dumps(REQUEST if request is None else request).encode(),
-            capture_output=True, timeout=20,
-            env={**clean, "PATH": f"{self.tmp}:{os.environ['PATH']}", "TMPDIR": str(self.scratch), **env})
+            capture_output=True, timeout=20, env=self.prepare(then, **env))
 
     def printing(self, result):
         """A shell command for the fake claude: print a stream that ends so."""
@@ -82,9 +85,9 @@ class ReaderTest(unittest.TestCase):
             json.dumps({"type": "result", **result})]) + "\n")
         return f'cat "{self.tmp}/stream"'
 
-    def good(self):
+    def good(self, **fields):
         return self.printing({"is_error": False, "subtype": "success", "result": "",
-                              "structured_output": ANSWER})
+                              "structured_output": {**ANSWER, **fields}})
 
     def assert_failed(self, done):
         self.assertEqual(done.returncode, 1)
@@ -94,6 +97,10 @@ class ReaderTest(unittest.TestCase):
 
     def assert_nothing_left(self):
         self.assertEqual(list(self.scratch.iterdir()), [])
+
+
+class ReaderTest(ReaderCase):
+    """Claude alone."""
 
     def test_passes_the_fences(self):
         self.read(self.good())
@@ -141,7 +148,8 @@ class ReaderTest(unittest.TestCase):
 
     def test_prints_the_structured_output(self):
         done = self.read(self.good())
-        self.assertEqual((done.returncode, done.stderr), (0, b""))
+        self.assertEqual(done.returncode, 0)
+        self.assertRegex(done.stderr.decode(), r"\Areceipt-reader: claude answered in [0-9]+\.[0-9] s\n\Z")
         self.assertEqual(json.loads(done.stdout), ANSWER)
         self.assert_nothing_left()
 
@@ -192,6 +200,175 @@ class ReaderTest(unittest.TestCase):
         # Half of a surrogate pair: valid JSON, but not text that can be passed on.
         self.assert_failed(self.read(self.good(), request={**REQUEST, "payees": [{"name": "\ud800"}]}))
         self.assertFalse((self.tmp / "args").exists())
+
+
+class BothReadersTest(ReaderCase):
+    """Claude and the rules program, started together."""
+
+    COMPLETE = {**ANSWER, "note": ""}
+    CLAUDE = r"claude answered in [0-9]+\.[0-9] s"
+    RULES = r"rules answered in [0-9]+\.[0-9] s"
+
+    def rules(self, then, mode="on", **env):
+        """Settings for a fake rules program, which does `then` (in Python)."""
+        program = self.tmp / "rules.py"
+        program.write_text("import json, os, subprocess, sys, time\n"
+                           f"open({str(self.tmp / 'rules-stdin')!r}, 'w').write(sys.stdin.read())\n"
+                           f"{then}\n")
+        return {"RECEIPT_RULES": mode, "RECEIPT_RULES_PROGRAM": str(program), **env}
+
+    def complete(self, **fields):
+        return f"print(json.dumps({ {'answer': {**self.COMPLETE, **fields}, 'missing': []} !r}))"
+
+    def missing(self, *fields):
+        return f"print(json.dumps({ {'answer': None, 'missing': list(fields)} !r}))"
+
+    def assert_journal(self, stderr, line):
+        text = stderr.decode()
+        self.assertRegex(text, rf"\Areceipt-reader: {line}\n\Z")
+        for value in ("37.36", "40.00", "Giant", "GIANT", "Corner", "groceries", "car:gas", "liabilities", "2026"):
+            self.assertNotIn(value, text)
+
+    def assert_answered(self, done, answer, line):
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), answer)
+        self.assert_journal(done.stderr, line)
+        self.assert_nothing_left()
+
+    def test_the_rules_get_the_request_and_claude_is_started_too(self):
+        self.read("sleep 1; " + self.good(), **self.rules(self.complete()))
+        self.assertEqual(json.loads((self.tmp / "rules-stdin").read_text()), REQUEST)
+        self.assertTrue((self.tmp / "args").exists())
+
+    def test_complete_rules_answer(self):
+        done = self.read("sleep 1; " + self.good(), **self.rules(self.complete()))
+        self.assert_answered(done, self.COMPLETE, self.RULES + "; claude agrees")
+
+    def test_the_mode_is_on_unless_set(self):
+        env = self.rules(self.complete())
+        del env["RECEIPT_RULES"]
+        done = self.read("sleep 1; " + self.good(), **env)
+        self.assert_answered(done, self.COMPLETE, self.RULES + "; claude agrees")
+
+    def test_what_claude_differs_on(self):
+        for theirs, line in (({"category": "expenses:car:gas"}, "differs on category"),
+                             ({"amount": "40.00", "date": "", "payee": "Corner Shop"}, "differs on amount, date, payee"),
+                             ({"amount": "037.360", "note": "x", "currency": "other"}, "agrees"),
+                             ({"account": "liabilities:amex"}, "differs on account"),
+                             ({"account": ""}, "agrees")):
+            with self.subTest(theirs):
+                done = self.read("sleep 1; " + self.good(**theirs), **self.rules(self.complete()))
+                self.assert_answered(done, self.COMPLETE, f"{self.RULES}; claude {line}")
+
+    def test_complete_rules_then_claude_fails(self):
+        for then, line in (("sleep 1; echo 'no network' >&2; exit 1", "claude exited with 1: no network"),
+                           ("sleep 15", "claude took more than 2 s")):
+            with self.subTest(then):
+                done = self.read(then, **self.rules(self.complete(), RECEIPT_TIMEOUT="2"))
+                self.assert_answered(done, self.COMPLETE, f"{self.RULES}; claude did not answer: {line}")
+
+    def test_claude_fails_before_the_rules_are_complete(self):
+        done = self.read("echo 'no network' >&2; exit 1", **self.rules("time.sleep(1); " + self.complete()))
+        self.assert_answered(done, self.COMPLETE,
+                             self.RULES + "; claude did not answer: claude exited with 1: no network")
+
+    def test_incomplete_rules(self):
+        done = self.read("sleep 1; " + self.good(), **self.rules(self.missing("payee", "amount")))
+        self.assert_answered(done, ANSWER, self.CLAUDE + "; rules missing payee, amount")
+
+    def test_incomplete_rules_and_claude_fails(self):
+        for first, second in (("", "time.sleep(1); "), ("sleep 1; ", "")):
+            with self.subTest(claude=first, rules=second):
+                done = self.read(first + "echo 'no network' >&2; exit 1",
+                                 **self.rules(second + self.missing("payee")))
+                self.assert_failed(done)
+                self.assertEqual(done.stderr, b"receipt-reader: claude exited with 1: no network\n")
+
+    def test_rules_that_fail(self):
+        secret = "sys.stderr.write('Giant 37.36'); "
+        for then, reason in (
+                (secret + "sys.exit(3)", "exited with 3"),
+                ("sys.stderr.write('receipt-rules: no such command'); sys.exit(1)", "no such command"),
+                ("print('Giant')", "an answer that makes no sense"),
+                ("print('[]')", "an answer that makes no sense"),
+                ("print(json.dumps({'answer': None, 'missing': ['Giant']}))", "an answer that makes no sense"),
+                ("print(json.dumps({'answer': None, 'missing': []}))", "an answer that makes no sense"),
+                ("print(json.dumps({'answer': {'payee': 'Giant'}, 'missing': []}))", "an answer that makes no sense"),
+                (self.complete(amount=37.36), "an answer that makes no sense"),
+                ("time.sleep(15)", "took more than 0.5 s")):
+            with self.subTest(then):
+                done = self.read("sleep 1; " + self.good(), **self.rules(then, RECEIPT_RULES_TIMEOUT="0.5"))
+                self.assert_answered(done, ANSWER, f"{self.CLAUDE}; rules failed: {reason}")
+
+    def test_rules_that_hang_do_not_hold_claudes_answer_back(self):
+        start = time.monotonic()
+        then = (f"child = subprocess.Popen(['sleep', '15']); open({str(self.tmp / 'child')!r}, 'w')"
+                ".write(str(child.pid)); child.wait()")
+        done = self.read("sleep 1; " + self.good(), **self.rules(then))
+        self.assertLess(time.monotonic() - start, 5)
+        self.assert_answered(done, ANSWER, self.CLAUDE + "; rules failed: stopped, as claude had answered")
+        self.assert_gone(int((self.tmp / "child").read_text()))
+
+    def assert_gone(self, pid):
+        for _ in range(50):
+            try:
+                if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                    return
+            except OSError:
+                return
+            time.sleep(0.1)
+        os.kill(pid, signal.SIGKILL)
+        self.fail("left running")
+
+    def test_shadow(self):
+        for fields, line in (({}, "complete, agree"), ({"amount": "40.00"}, "complete, differ on amount")):
+            with self.subTest(line):
+                done = self.read("sleep 1; " + self.good(), **self.rules(self.complete(**fields), "shadow"))
+                self.assert_answered(done, ANSWER, f"{self.CLAUDE}; rules {line}")
+        done = self.read("sleep 1; " + self.good(), **self.rules(self.missing("date"), "shadow"))
+        self.assert_answered(done, ANSWER, self.CLAUDE + "; rules missing date")
+        # The rules' answer is never used.
+        self.assert_failed(self.read("sleep 1; exit 1", **self.rules(self.complete(), "shadow")))
+
+    def test_off(self):
+        unset = self.rules(self.complete())
+        del unset["RECEIPT_RULES_PROGRAM"]
+        for env in (self.rules(self.complete(), "off"), self.rules(self.complete(), "a typo"), unset):
+            with self.subTest(env):
+                self.assert_answered(self.read("sleep 1; " + self.good(), **env), ANSWER, self.CLAUDE)
+                self.assertFalse((self.tmp / "rules-stdin").exists())
+
+    def test_a_fast_answer_ends_the_connection_and_claude_is_heard_out(self):
+        # As in the unit: stdin and stdout are one connected socket.
+        ours, theirs = socket.socketpair()
+        self.addCleanup(ours.close)
+        ours.settimeout(10)
+        env = self.prepare(f'sleep 3; touch "{self.tmp}/claude-done"; ' + self.good(), **self.rules(self.complete()))
+        with subprocess.Popen([sys.executable, str(READER)], stdin=theirs, stdout=theirs,
+                              stderr=subprocess.PIPE, env=env) as reader:
+            theirs.close()
+            ours.sendall(json.dumps(REQUEST).encode())
+            ours.shutdown(socket.SHUT_WR)
+            got = b"".join(iter(lambda: ours.recv(65536), b""))  # up to end-of-file
+            self.assertFalse((self.tmp / "claude-done").exists())
+            self.assertIsNone(reader.poll())
+            self.assertEqual(json.loads(got), self.COMPLETE)
+            ours.close()  # the caller is gone, which must not matter
+            err = reader.stderr.read()
+        self.assertEqual(reader.returncode, 0)
+        self.assertTrue((self.tmp / "claude-done").exists())
+        self.assert_journal(err, self.RULES + "; claude agrees")
+
+    def test_a_fast_answer_ends_a_pipe_too(self):
+        env = self.prepare(f'sleep 3; touch "{self.tmp}/claude-done"; ' + self.good(), **self.rules(self.complete()))
+        with subprocess.Popen([sys.executable, str(READER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env=env) as reader:
+            reader.stdin.write(json.dumps(REQUEST).encode())
+            reader.stdin.close()
+            self.assertEqual(json.loads(reader.stdout.read()), self.COMPLETE)
+            self.assertFalse((self.tmp / "claude-done").exists())
+            self.assert_journal(reader.stderr.read(), self.RULES + "; claude agrees")
+        self.assertEqual(reader.returncode, 0)
 
 
 class PromptTest(unittest.TestCase):
