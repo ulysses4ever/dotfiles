@@ -13,6 +13,7 @@ PATH="$(grep -o '^export PATH="[^$]*' "$PROGRAM" | cut -d'"' -f2)$PATH"
 
 T=$(mktemp -d /tmp/photo-backup-e2e.XXXXXX)
 LOOP=
+LOOP2=
 pass=0
 fail=0
 ok() { pass=$((pass + 1)); echo "PASS  $1"; }
@@ -28,6 +29,7 @@ no() { ! "$@"; }
 cleanup() {
   grep " $T/" /proc/mounts | cut -d' ' -f2 | while read -r m; do umount "$m"; done
   [ -n "$LOOP" ] && losetup -d "$LOOP"
+  [ -n "$LOOP2" ] && losetup -d "$LOOP2"
   rm -rf "$T"
 }
 trap cleanup EXIT
@@ -357,6 +359,97 @@ rm "$SRC/big/huge.bin"
 pb run e2e; code=$?
 check "the run after freeing space succeeds" [ $code -eq 0 ]
 check "  and reads every file again" grep -q 'reading back every file' "$T/err"
+
+echo "== what becomes another drive's"
+python3 - "$T/config.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+c["drives"]["other"] = "0000000000000000"
+c["sections"][0]["only_on"] = {"2012": ["other"], "odd": ["e2e"]}   # folders of the archive
+c["sections"][1]["drives"] = ["other"]                              # the nightly dumps
+json.dump(c, open(sys.argv[1], "w"))
+PY
+SHOT="2012/Изображения/Снимок экрана от 2012-07-18 19:20:21.png"
+pb run e2e; code=$?
+check "the run succeeds" [ $code -eq 0 ]
+check "  and says what leaves the drive" grep -q "immich/db/nightly: no longer this drive's, .* to move to the history" "$T/err"
+look
+H=$(ls -d "$B"/.history/*/ | tail -n 1)
+check "  a folder that is now another drive's is gone from this one" [ ! -e "$B/archive/2012" ]
+check "  and is in the history, Cyrillic and colons intact" cmp -s "$SRC/$SHOT" "${H}archive/$SHOT"
+check "  a folder named for this drive stays" [ "$(cat "$B/archive/odd/Case.jpg")" = upper ]
+check "  a folder named for no drive stays" cmp -s "$SRC/2020/keep.jpg" "$B/archive/2020/keep.jpg"
+check "  a section that is now another drive's is gone too" [ ! -e "$B/immich/db/nightly" ]
+check "  and is in the history" [ -f "${H}immich/db/nightly/.immich" ]
+check "  the dumps the runs make stay" dumps_unpack
+check "  sha256sum accepts every file" sh -c "cd '$B' && sha256sum --check --quiet --strict SHA256SUMS"
+check "  SHA256SUMS lists exactly the files held" listed_is_held
+unlook
+pb adopt e2e --section immich/db/nightly --from Old/Photos; code=$?
+check "taking files over for a section of another drive is refused" [ $code -eq 2 ]
+config 20000000
+pb run e2e; code=$?
+check "given back to this drive, the run succeeds" [ $code -eq 0 ]
+look
+check "  and both are on the drive again" [ -f "$B/archive/$SHOT" -a -f "$B/immich/db/nightly/.immich" ]
+check "  SHA256SUMS lists exactly the files held" listed_is_held
+unlook
+
+echo "== two drives at once"
+truncate -s 100M "$T/disk2.img"
+LOOP2=$(losetup --find --show "$T/disk2.img")
+mkntfs -Q -F -L second "$LOOP2" >/dev/null || { echo "mkntfs failed"; exit 2; }
+udevadm trigger --action=change "$LOOP2"; udevadm settle
+UUID2=$(blkid -s UUID -o value "$LOOP2")
+for _ in $(seq 50); do [ -e "/dev/disk/by-uuid/$UUID2" ] && break; sleep 0.1; done
+[ -e "/dev/disk/by-uuid/$UUID2" ] || { echo "no /dev/disk/by-uuid/$UUID2"; exit 2; }
+python3 - "$T/config.json" "$UUID2" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+c["drives"]["second"] = sys.argv[2]
+c["sections"][0]["drives"] = ["e2e"]   # the second drive takes the dumps only
+c["encrypted"][0]["drives"] = ["e2e"]
+json.dump(c, open(sys.argv[1], "w"))
+PY
+pb adopt second --go; code=$?
+check "a second drive is marked ready" [ $code -eq 0 ]
+# Freeze the first drive's run while it reads a large new file back. Stopped a
+# moment too early or too late it still holds the shared lock: then once more.
+stopped() { [ "$(awk '{print $3}' "/proc/$1/stat" 2>/dev/null)" = T ]; }
+frozen=no
+for n in 1 2 3; do
+  head -c 100000000 /dev/urandom > "$SRC/big/again-$n.bin"
+  sleep 1.1
+  "$PROGRAM" run e2e >"$T/out" 2>"$T/err" &
+  first=$!
+  for _ in $(seq 1500); do grep -q 'reading back' "$T/err" && break; sleep 0.02; done
+  kill -STOP $first 2>/dev/null; sleep 0.2
+  if stopped $first && flock -n "$T/run/lock" true; then frozen=yes; break; fi
+  kill -CONT $first 2>/dev/null; wait $first
+done
+check "a run lets go of the shared lock while it reads its drive back" [ $frozen = yes ]
+if [ $frozen = yes ]; then
+  cp "$T/err" "$T/err-first"
+  sleep 1.1
+  timeout 120 "$PROGRAM" run second >"$T/out" 2>"$T/err"; code=$?
+  check "meanwhile another drive is backed up from start to end" [ $code -eq 0 ]
+  check "  and did not have to wait" no grep -q 'waiting for' "$T/err"
+  check "  the first run is still where it was" stopped $first
+  check "  and still holds its own drive" no flock -n "$T/run/e2e.lock" true
+  kill -CONT $first; wait $first; code=$?
+  check "the first run then finishes well" [ $code -eq 0 ]
+  D2=$T/check2; mkdir -p "$D2"
+  ntfs-3g "$LOOP2" "$D2" -o ro,umask=077 || exit 2
+  check "  the second drive's files check out" sh -c "cd '$D2/um690-backup' && sha256sum --check --quiet --strict SHA256SUMS"
+  check "  it has the dumps and not the photos" [ -f "$D2/um690-backup/immich/db/nightly/.immich" -a ! -e "$D2/um690-backup/archive" ]
+  umount "$D2" || exit 2
+  look
+  check "  the first drive has the file it was reading" cmp -s "$SRC/big/again-$n.bin" "$B/archive/big/again-$n.bin"
+  check "  and the list of checksums as the later run left it" cmp -s "$T/state/manifest.tsv" "$B/manifest.tsv"
+  check "  sha256sum accepts every file" sh -c "cd '$B' && sha256sum --check --quiet --strict SHA256SUMS"
+  unlook
+  check "both drives' locks are free again" sh -c "flock -n '$T/run/lock' true && flock -n '$T/run/e2e.lock' true && flock -n '$T/run/second.lock' true"
+fi
 
 echo "== at the end"
 check "the drive is unmounted" no mounted

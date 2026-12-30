@@ -1,7 +1,9 @@
+import dataclasses
 import io
 import os
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -214,6 +216,28 @@ class CommandTest(AdoptCase):
             code = cmd_adopt(self.cfg, self.dir_drive, section, list(roots), go)
         return code, out.getvalue()
 
+    def test_nothing_else_may_work_on_the_drive_meanwhile(self):
+        # A run that is reading this drive back holds only the drive's own lock.
+        import fcntl
+        import adopt as adoptmod
+        seen = []
+        real = adoptmod.adopt
+
+        def stand_in(*args, **kw):
+            for name in ("portable.lock", "lock"):
+                with open(self.cfg.mount_root / name, "w") as f:
+                    try:
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        seen.append((name, "free"))
+                    except BlockingIOError:
+                        seen.append((name, "held"))
+            return real(*args, **kw)
+
+        with mock.patch.object(adoptmod, "adopt", stand_in):
+            code, _ = self.call(go=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(seen, [("portable.lock", "held"), ("lock", "held")])
+
     def test_without_go_reports_and_mounts_read_only(self):
         code, out = self.call(go=False)
         self.assertEqual(code, 0)
@@ -280,6 +304,27 @@ class CommandTest(AdoptCase):
         self.assertEqual(self.dir_drive.calls, [])
         self.assertFalse((self.cfg.state_dir / "manifest.tsv").exists())
         self.assertTrue((self.old / "a.jpg").exists())
+
+    def test_a_section_that_is_not_this_drives_is_refused(self):
+        self.cfg = dataclasses.replace(
+            self.cfg, sections=(Section("archive", self.server, drives=("plus",)),),
+            drives={"portable": "X", "plus": "Y"})
+        code, _ = self.call(go=True)
+        self.assertEqual(code, 2)
+        self.assertTrue((self.old / "a.jpg").exists())
+        self.assertEqual(self.dir_drive.calls, [])
+
+    def test_a_part_that_is_not_this_drives_is_left_where_it_is(self):
+        write(self.server / "julia" / "j.jpg", b"her photo")
+        write(self.old / "j.jpg", b"her photo")
+        self.cfg = dataclasses.replace(
+            self.cfg, sections=(Section("archive", self.server, only_on={"julia": ("plus",)}),),
+            drives={"portable": "X", "plus": "Y"})
+        code, _ = self.call(go=True)
+        self.assertEqual(code, 0)
+        self.assertTrue((self.old / "j.jpg").exists())
+        self.assertFalse((self.drive / BACKUP_DIR / "archive" / "julia").exists())
+        self.assertTrue((self.drive / BACKUP_DIR / "archive" / "a.jpg").exists())
 
     def test_unknown_section_is_an_error(self):
         code, _ = self.call(go=True, section="nope")

@@ -28,6 +28,7 @@ class Vault:
     excludes: tuple[str, ...] = ()   # names left out, anywhere in source
     require: tuple[str, ...] = ()    # relative paths that must exist in source
     keep_days: int = 90              # how long an earlier version stays in the repository
+    drives: tuple[str, ...] | None = None  # the drives that take it; None: every drive
 
 
 def _restic(v: Vault, repo: Path, *args: str, cwd: Path | None = None) -> None:

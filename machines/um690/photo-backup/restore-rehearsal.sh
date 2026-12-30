@@ -15,6 +15,10 @@
 #    serves with the drive's SHA256SUMS, and counts the photos the restored
 #    database knows whose file the drive does not have.
 #
+# A drive holds one person's photos: those in a folder the drive does not have
+# at all (the other person's part of the library, the archive) are counted
+# apart, as kept on other drives.
+#
 # The real Immich, its database, its Redis and its files are not touched, and
 # nothing is written to the drive.
 set -euo pipefail
@@ -87,12 +91,12 @@ as "$REDIS/redis-server" --port 0 --unixsocket "$R/redis.sock" --unixsocketperm 
 mkdir -p "$R"/media/{library,upload,profile,backups,thumbs,encoded-video}
 for d in upload backups thumbs encoded-video; do touch "$R/media/$d/.immich"; done
 chown -R immich: "$R/media"
+FOLDERS=(-p "BindReadOnlyPaths=$B/immich/library:$MEDIA/library"
+         -p "BindReadOnlyPaths=$B/immich/profile:$MEDIA/profile")
+if [ -d "$B/archive" ]; then FOLDERS+=(-p "BindReadOnlyPaths=$B/archive:$ARCHIVE"); fi
 systemd-run --quiet --collect --unit=immich-restore-rehearsal \
   -p User=immich -p Group=immich -p PrivateMounts=yes \
-  -p BindPaths="$R/media:$MEDIA" \
-  -p BindReadOnlyPaths="$B/immich/library:$MEDIA/library" \
-  -p BindReadOnlyPaths="$B/immich/profile:$MEDIA/profile" \
-  -p BindReadOnlyPaths="$B/archive:$ARCHIVE" \
+  -p BindPaths="$R/media:$MEDIA" "${FOLDERS[@]}" \
   -p "Environment=PATH=$IMPATH" \
   -E "DB_URL=postgresql:///immich?host=$R&port=5432" -E "REDIS_SOCKET=$R/redis.sock" \
   -E IMMICH_HOST=127.0.0.1 -E "IMMICH_PORT=$PORT" -E "IMMICH_MEDIA_LOCATION=$MEDIA" \
@@ -121,7 +125,7 @@ sql -F $'\t' -c 'select id, "ownerId", "originalPath" from asset where "deletedA
 
 echo "== what the second Immich serves, against the drive's SHA256SUMS"
 python3 - "$R" "$B" "$PORT" "$SAMPLE" "$MAX_MISSING_PERCENT" "$MEDIA" "$ARCHIVE" <<'PY'
-import hashlib, json, random, sys, urllib.request
+import hashlib, json, os, random, sys, urllib.request
 work, base, port, sample, max_missing, media, archive = sys.argv[1:8]
 sample, max_missing = int(sample), float(max_missing)
 
@@ -139,17 +143,31 @@ with open(f"{base}/SHA256SUMS", encoding="utf-8", newline="\n") as f:
 tokens = dict(line.rstrip("\n").split("\t") for line in open(f"{work}/tokens.tsv"))
 prefixes = [(media + "/library/", "immich/library/"), (media + "/upload/", "immich/upload/"),
             (archive + "/", "archive/")]
-held, lacking, regenerated = [], [], 0
+
+
+def this_drives(key):
+    """Is KEY in a folder this drive has? The archive and each person's part of the library
+    are on that person's drives only."""
+    parts = key.split("/")
+    top = parts[:3] if parts[:2] == ["immich", "library"] else parts[:1]
+    return os.path.isdir(os.path.join(base, *top))
+
+
+held, lacking, regenerated, elsewhere = [], [], 0, 0
 for line in open(f"{work}/assets.tsv", encoding="utf-8"):
     asset, owner, path = line.rstrip("\n").split("\t", 2)
     if path.startswith(media + "/encoded-video/"):
         regenerated += 1   # the video half of a live photo: Immich writes it again from the photo
         continue
     key = next((new + path[len(old):] for old, new in prefixes if path.startswith(old)), None)
+    if key is not None and key not in sums and not this_drives(key):
+        elsewhere += 1
+        continue
     (held if key in sums else lacking).append((asset, owner, path, key))
 total = len(held) + len(lacking)
-print(f"the restored database knows {total:,} photos and videos; the drive has the file of "
-      f"{len(held):,}, lacks {len(lacking):,}; {regenerated:,} live-photo videos Immich makes again")
+print(f"the restored database knows {total + elsewhere:,} photos and videos; {elsewhere:,} are "
+      f"kept on other drives; of the other {total:,} this drive has the file of {len(held):,} and "
+      f"lacks {len(lacking):,}; {regenerated:,} live-photo videos Immich makes again")
 for _, _, path, _ in lacking[:10]:
     print(f"  not on the drive: {path}")
 

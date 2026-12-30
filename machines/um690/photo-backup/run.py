@@ -9,11 +9,11 @@ import os
 import pwd
 import shutil
 import subprocess
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Callable, Collection, Iterator, Sequence
+from typing import Callable, Collection, Iterator, Mapping, Sequence
 
 import manifest as manifest_module
 import vault
@@ -21,7 +21,8 @@ from alert import AlertConfig, send_alert
 from dbdump import DbConfig, DumpFailed, make_dump
 from drive import Drive, DriveError, DriveInUse
 from manifest import BadName, Manifest, ManifestDamaged, dangling_links, walk
-from mirror import RUN_NAME, Changes, RsyncFailed, guard, prune_history, run_rsync
+from mirror import (RUN_NAME, Changes, RsyncFailed, empty_out, guard, prune_history,
+                    run_rsync)
 from restoretest import RestoreConfig
 from vault import Vault, VaultFailed
 
@@ -64,6 +65,10 @@ class Section:
     excludes: tuple[str, ...] = ()   # names at the top of source
     require: tuple[str, ...] = ()    # relative paths that must exist in source
     optional: bool = False           # a missing source is skipped and its copy kept
+    drives: tuple[str, ...] | None = None  # the drives that take it; None: every drive
+    # Names at the top of source that only the drives listed for them take. A
+    # name that is not here goes to every drive that takes the section.
+    only_on: Mapping[str, tuple[str, ...]] = field(default_factory=dict, hash=False)
 
 
 @dataclass(frozen=True)
@@ -91,6 +96,21 @@ class Config:
         for i, a in enumerate(names):
             if any(i != j and (b + "/").startswith(a + "/") for j, b in enumerate(names)):
                 raise ValueError(f"section {a!r} overlaps another section")
+        asked = [(item.name, item.drives) for item in self.sections + self.vaults
+                 if item.drives is not None]
+        for s in self.sections:
+            for part, drives in s.only_on.items():
+                if part in ("", ".", "..") or "/" in part:
+                    raise ValueError(f"section {s.name!r}: {part!r} is not a name at the top "
+                                     "of its folder")
+                asked.append((f"{s.name}/{part}", drives))
+        for name, drives in asked:
+            if not drives:
+                raise ValueError(f"{name!r} would go to no drive")
+            for drive in drives:
+                if drive not in self.drives:
+                    raise ValueError(f"{name!r} names the drive {drive!r}; there are: "
+                                     f"{', '.join(self.drives)}")
 
     @property
     def fresh_section(self) -> Section:
@@ -100,17 +120,34 @@ class Config:
     def vault_section(self, v: Vault) -> Section:
         """The encrypted copy on the server, which is what the drives get."""
         return Section(v.name, self.state_dir / "encrypted" / v.name,
-                       excludes=(vault.LOCKS,), optional=True)
+                       excludes=(vault.LOCKS,), optional=True, drives=v.drives)
 
     @property
     def all_sections(self) -> tuple[Section, ...]:
         return (self.sections + ((self.fresh_section,) if self.db else ())
                 + tuple(self.vault_section(v) for v in self.vaults))
 
+    def takes(self, drive: str, item: Section | Vault) -> bool:
+        return item.drives is None or drive in item.drives
+
+    def sections_for(self, drive: str) -> tuple[Section, ...]:
+        """The folders DRIVE takes (a run adds the dumps and the encrypted copies)."""
+        return tuple(s for s in self.sections if self.takes(drive, s))
+
+    def vaults_for(self, drive: str) -> tuple[Vault, ...]:
+        return tuple(v for v in self.vaults if self.takes(drive, v))
+
+    def skipped(self, drive: str, s: Section) -> tuple[str, ...]:
+        """The names at the top of S's folder that DRIVE leaves to other drives."""
+        return tuple(sorted(part for part, drives in s.only_on.items() if drive not in drives))
+
     @classmethod
     def from_json(cls, path: Path) -> "Config":
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
-        known = {"name", "source", "excludes", "require", "optional"}
+        known = {"name", "source", "excludes", "require", "optional", "drives", "only_on"}
+
+        def drives(item: dict) -> tuple[str, ...] | None:
+            return tuple(item["drives"]) if item.get("drives") is not None else None
         sections = []
         for s in raw["sections"]:
             if set(s) - known:
@@ -119,7 +156,9 @@ class Config:
             sections.append(Section(
                 name=s["name"], source=Path(s["source"]),
                 excludes=tuple(s.get("excludes", ())),
-                require=tuple(s.get("require", ())), optional=s.get("optional", False)))
+                require=tuple(s.get("require", ())), optional=s.get("optional", False),
+                drives=drives(s),
+                only_on={part: tuple(d) for part, d in (s.get("only_on") or {}).items()}))
         db = raw.get("db")
         rt = raw.get("restore_test")
         return cls(
@@ -140,7 +179,8 @@ class Config:
             vaults=tuple(Vault(
                 name=v["name"], source=Path(v["source"]), password_file=Path(v["password_file"]),
                 excludes=tuple(v.get("excludes", ())), require=tuple(v.get("require", ())),
-                keep_days=v.get("keep_days", 90)) for v in raw.get("encrypted", ())),
+                keep_days=v.get("keep_days", 90), drives=drives(v))
+                for v in raw.get("encrypted", ())),
             alert=AlertConfig(raw["alert_repo"], raw.get("notify_user"))
             if raw.get("alert_repo") else None,
             restore=rt and RestoreConfig(
@@ -236,17 +276,49 @@ def stale_drives(cfg: Config, now: datetime) -> dict[str, int | None]:
     return stale
 
 
-@contextmanager
-def lock(cfg: Config) -> Iterator[None]:
-    """One run at a time: the drives share the server's list of checksums."""
-    cfg.mount_root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with open(cfg.mount_root / "lock", "w") as f:
+class Held:
+    """A lock that is held, and can be let go of for a while."""
+
+    def __init__(self, file, waiting_for: str):
+        self._file, self._waiting_for = file, waiting_for
+
+    def take(self) -> None:
         try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(self._file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            log.info("waiting for another run to finish")
-            fcntl.flock(f, fcntl.LOCK_EX)
+            log.info("waiting for %s to finish", self._waiting_for)
+            fcntl.flock(self._file, fcntl.LOCK_EX)
+
+    @contextmanager
+    def let_go(self) -> Iterator[None]:
+        """Others may take the lock meanwhile. It is taken again only when the
+        body ends well: a run that is being stopped must not wait for it."""
+        fcntl.flock(self._file, fcntl.LOCK_UN)
         yield
+        self.take()
+
+
+@contextmanager
+def _flock(path: Path, waiting_for: str) -> Iterator[Held]:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(path, "w") as f:
+        held = Held(f, waiting_for)
+        held.take()
+        yield held
+
+
+def lock(cfg: Config):
+    """One at a time: the drives share the server's list of checksums, its
+    database dumps and the encrypted copies. A run lets go of it while it
+    reads its drive back, which takes hours and uses none of these."""
+    return _flock(cfg.mount_root / "lock", "another run")
+
+
+def drive_lock(cfg: Config, name: str):
+    """One at a time on a drive, for as long as it is mounted: whoever comes
+    second would take the mount for one left behind and remove it. Taken
+    before `lock`, never after it."""
+    return _flock(cfg.mount_root / f"{name}.lock", f"the other work on the {name} drive")
 
 
 # ---------------------------------------------------------------- notices
@@ -298,10 +370,18 @@ class _Prepared:
     section: Section
     files: int
     excludes: tuple[str, ...]   # for rsync: the section's, plus links that point nowhere
+    skip: tuple[str, ...] = ()  # names at the top that this drive leaves to other drives
+
+    @property
+    def left_out(self) -> tuple[str, ...]:
+        return self.section.excludes + self.skip
 
 
-def check_source(s: Section) -> tuple[int, list[str]] | None:
-    """Is S's folder the real one? (its files, its links to nowhere), or None to skip it."""
+def check_source(s: Section, skip: Sequence[str] = ()) -> tuple[int, list[str]] | None:
+    """Is S's folder the real one? (its files, its links to nowhere), or None to skip it.
+
+    SKIP: names at the top that the drive in question does not take.
+    """
     if not s.source.is_dir():
         if s.optional:
             return None
@@ -310,9 +390,10 @@ def check_source(s: Section) -> tuple[int, list[str]] | None:
         if not (s.source / needed).exists():
             raise RunFailed(f"{s.name}: {s.source / needed} is missing, so {s.source} "
                             "does not look like the real folder")
+    left_out = s.excludes + tuple(skip)
     try:
-        files = sum(1 for _ in walk(s.source, s.excludes))
-        dangling = dangling_links(s.source, s.excludes)
+        files = sum(1 for _ in walk(s.source, left_out))
+        dangling = dangling_links(s.source, left_out)
     except BadName as e:
         raise RunFailed(f"{s.name}: {e}. Rename or remove it and run again") from None
     if files == 0 and not s.optional:
@@ -320,17 +401,19 @@ def check_source(s: Section) -> tuple[int, list[str]] | None:
     return files, dangling
 
 
-def _prepare(sections: Sequence[Section], report: Report) -> list[_Prepared]:
+def _prepare(cfg: Config, drive: str, sections: Sequence[Section],
+             report: Report) -> list[_Prepared]:
     """Look at every source before the drive is touched."""
     prepared = []
     for s in sections:
-        found = check_source(s)
+        skip = cfg.skipped(drive, s)
+        found = check_source(s, skip)
         if found is None:
             log.info("%s: %s is not there, skipped", s.name, s.source)
             continue
         files, dangling = found
         report.skipped_links += [f"{s.name}/{rel}" for rel in dangling]
-        prepared.append(_Prepared(s, files, s.excludes + tuple(dangling)))
+        prepared.append(_Prepared(s, files, s.excludes + tuple(dangling), skip))
     return prepared
 
 
@@ -408,7 +491,7 @@ def _source_of(prepared: list[_Prepared]) -> dict[str, Path]:
     sources = {}
     for p in prepared:
         prefix = p.section.name + "/"
-        for rel, path in walk(p.section.source, p.section.excludes):
+        for rel, path in walk(p.section.source, p.left_out):
             sources[prefix + rel] = path
     return sources
 
@@ -416,7 +499,12 @@ def _source_of(prepared: list[_Prepared]) -> dict[str, Path]:
 def _copy(p: _Prepared, base: Path, run_name: str, dry_run: bool) -> Changes:
     s = p.section
     return run_rsync(s.source, base / s.name, base / HISTORY / run_name / s.name,
-                     p.excludes, dry_run)
+                     p.excludes, dry_run, skip=p.skip)
+
+
+def _clear(s: Section, base: Path, run_name: str, dry_run: bool) -> Changes:
+    """What the drive holds of a section that is no longer its own goes to the history."""
+    return empty_out(base / s.name, base / HISTORY / run_name / s.name, dry_run)
 
 
 def _remount(drive: Drive, read_only: bool) -> None:
@@ -427,7 +515,8 @@ def _remount(drive: Drive, read_only: bool) -> None:
         raise RunFailed(f"{e}: it was opened before the backup was done") from e
 
 
-def _run(cfg: Config, drive: Drive, force: Collection[str], now: datetime, state: dict) -> Report:
+def _run(cfg: Config, drive: Drive, force: Collection[str], now: datetime, state: dict,
+         held: Held | None = None) -> Report:
     report = Report()
     run_name = now.strftime(RUN_NAME)
     base = drive.root / BACKUP_DIR
@@ -437,7 +526,8 @@ def _run(cfg: Config, drive: Drive, force: Collection[str], now: datetime, state
         raise RunFailed(f"--force {unknown[0]}: there is no such section; "
                         f"there are: {', '.join(names)}")
 
-    prepared = _prepare(cfg.sections, report)
+    prepared = _prepare(cfg, drive.name, cfg.sections_for(drive.name), report)
+    leaving = [s for s in cfg.all_sections if not cfg.takes(drive.name, s)]
     if not drive.present():
         raise RunFailed(f"the {drive.name} drive is not attached")
 
@@ -455,15 +545,15 @@ def _run(cfg: Config, drive: Drive, force: Collection[str], now: datetime, state
         try:
             dump = make_dump(cfg.db, cfg.fresh_section.source, now)
             log.info("database dumped to %s", dump.name)
-            prepared += _prepare([cfg.fresh_section], report)
+            prepared += _prepare(cfg, drive.name, [cfg.fresh_section], report)
         except DumpFailed as e:
             # The drive keeps the dumps it has: the section is left out of this run.
             report.problems.append(f"the database dump failed ({e})")
-    for v in cfg.vaults:
+    for v in cfg.vaults_for(drive.name):
         section = cfg.vault_section(v)
         try:
             vault.update(v, section.source)
-            prepared += _prepare([section], report)
+            prepared += _prepare(cfg, drive.name, [section], report)
         except VaultFailed as e:  # likewise
             report.problems.append(str(e))
 
@@ -479,12 +569,26 @@ def _run(cfg: Config, drive: Drive, force: Collection[str], now: datetime, state
                  plural(len(changes.new), "file"), len(changes.overwritten), len(changes.deleted))
         problem = guard(changes, p.files)
         if problem and p.section.name not in force:
+            gone = [rel.split("/", 1)[0] for rel in changes.deleted]
+            parts = [part for part in p.skip if part in gone]
+            if parts:
+                problem += (f"; this drive no longer takes {some(parts)} "
+                            f"({plural(sum(g in parts for g in gone), 'file')})")
             over.append((p.section.name, problem))
         for rel in changes.new + changes.overwritten:
             try:
                 need += (p.section.source / rel).stat().st_size
             except OSError:
                 pass
+    for s in leaving:
+        changes = _clear(s, base, run_name, dry_run=True)
+        if changes.deleted:
+            log.info("%s: no longer this drive's, %s to move to the history", s.name,
+                     plural(len(changes.deleted), "file"))
+        if guard(changes, 0) and s.name not in force:
+            over.append((s.name, "this drive no longer takes it, and the "
+                                 f"{plural(len(changes.deleted), 'file')} it holds of it would "
+                                 "move to the history"))
     if over:
         raise RunFailed(
             "; ".join(f"{name}: {problem}" for name, problem in over)
@@ -509,6 +613,8 @@ def _run(cfg: Config, drive: Drive, force: Collection[str], now: datetime, state
         changes = _copy(p, base, run_name, dry_run=False)
         copied += [f"{p.section.name}/{rel}" for rel in changes.new + changes.overwritten]
         report.history_files += len(changes.overwritten) + len(changes.deleted)
+    for s in leaving:
+        report.history_files += len(_clear(s, base, run_name, dry_run=False).deleted)
 
     for p in prepared:
         manifest.update(p.section.name, p.section.source, p.section.excludes)
@@ -524,8 +630,12 @@ def _run(cfg: Config, drive: Drive, force: Collection[str], now: datetime, state
     log.info("reading back %s", "every file on the drive" if report.full_reread
              else plural(len(copied), "copied file"))
     again_too = set(state.get("reread", ()))  # left unsettled by an earlier run
-    check = _check(manifest, base, sources,
-                   None if report.full_reread else set(copied) | again_too)
+    # The long part. Other drives' runs go on meanwhile: from here on this run
+    # goes by the list of checksums as it has it in memory and does not save it
+    # again, so what another run adds to the list on the server is kept.
+    with held.let_go() if held else nullcontext():
+        check = _check(manifest, base, sources,
+                       None if report.full_reread else set(copied) | again_too)
     changed = set(check.changed) | {k for k in copied if k not in manifest.entries}
 
     # A copy that differs from its checksum: is it the copy, or did the
@@ -673,14 +783,14 @@ def run(cfg: Config, drive: Drive, *, force: Collection[str] = (), now: datetime
         notify: Notify | None = None) -> Report:
     """Back up to DRIVE. FORCE names the sections that may change by more than the guard allows."""
     notify = notify or notifier(cfg)
-    with lock(cfg):
+    with drive_lock(cfg, drive.name), lock(cfg) as held:
         # The time is taken once the lock is held: a run that waited for another
         # must not name its dump and its history folder after the wait's start.
-        return _locked_run(cfg, drive, tuple(force), now or datetime.now(), notify)
+        return _locked_run(cfg, drive, tuple(force), now or datetime.now(), notify, held)
 
 
 def _locked_run(cfg: Config, drive: Drive, force: tuple[str, ...], now: datetime,
-                notify: Notify) -> Report:
+                notify: Notify, held: Held | None = None) -> Report:
     state = load_state(cfg, drive.name)
 
     def failed(reason: str, report: Report | None = None) -> RunFailed:
@@ -711,7 +821,7 @@ def _locked_run(cfg: Config, drive: Drive, force: tuple[str, ...], now: datetime
         return RunFailed(reason)
 
     try:
-        report = _run(cfg, drive, force, now, state)
+        report = _run(cfg, drive, force, now, state, held)
     except DriveInUse as e:  # before anything was written; the reminder watches the drive's age
         notify(f"{title(drive.name)}: backup skipped",
                f"The drive is open at {e.where}. Eject it when you are done with it: it is backed up "

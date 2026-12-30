@@ -1,18 +1,26 @@
-# photo-backup.nix — the photo archive, Immich's library and database, and an
-# encrypted copy of ~/Dropbox on two USB drives that are plugged in only for
-# the backup (2026-12-27).
+# photo-backup.nix — the photo archives, Immich's library and database, and an
+# encrypted copy of ~/Dropbox on USB drives that are plugged in only for the
+# backup (2026-12-27).
 #
-# Plugging either drive in starts photo-backup@<name>: it mounts the drive,
+# Two drives are Artem's and two are Julia's (2026-12-29). Each pair holds its
+# owner's archive and that person's folder of Immich's library; the database
+# dumps go to all four, and Dropbox to Artem's. What a drive holds of a folder
+# that is no longer its own moves to its history at the next run.
+#
+# Plugging a drive in starts photo-backup@<name>: it mounts the drive,
 # dumps the database, copies what is new, reads the copies back against
 # SHA-256 sums, unmounts, and tells artem's desktop it is safe to unplug. A
 # drive left attached is refreshed at 03:30. What a run replaces or removes
 # stays on the drive under um690-backup/.history for 90 days, database dumps
 # included; a run that would replace or remove over 1,000 files (or 5%) of a
 # section stops and asks for `sudo photo-backup run <name> --force <section>`.
+# Several drives at once: the copying goes one drive at a time, the reading
+# back, which is hours on a drive's first run and then every 90 days, side by
+# side (2026-12-30).
 #
-# The drives are plain NTFS and readable anywhere: um690-backup/archive,
-# immich/library/<person>/<year>/<file>, immich/db/{fresh,nightly}, and
-# SHA256SUMS for `sha256sum --check`. Nothing outside um690-backup is touched.
+# The drives are plain NTFS and readable anywhere: um690-backup/archive or
+# julia-archive, immich/library/<person>/<year>/<file>, immich/db/{fresh,nightly},
+# and SHA256SUMS for `sha256sum --check`. Nothing outside um690-backup is touched.
 # Only um690-backup/dropbox is encrypted: a restic repository, kept up to date
 # on the server first and then copied like the rest. Its password is in
 # /etc/photo-backup/dropbox-password, made by hand, and nowhere on the drives:
@@ -40,9 +48,14 @@ let
 
   # File system UUIDs (`lsblk -o NAME,LABEL,UUID`).
   drives = {
-    portable = "EAA4F316A4F2E44B"; # "Seagate Portable Drive", 1 TB
-    plus = "92E47501E474E93D";     # "Seagate Backup Plus Drive", 1 TB
+    portable = "EAA4F316A4F2E44B";  # "Seagate Portable Drive", 1 TB
+    plus = "92E47501E474E93D";      # "Seagate Backup Plus Drive", 1 TB
+    toshiba-1 = "BC9288309287ECE8"; # "TOSHIBA EXT", 1 TB, model MQ04UBF100
+    toshiba-2 = "64080B6B080B3B94"; # "TOSHIBA EXT", 1 TB, model MQ01UBD100
   };
+  # Whose drive takes what. A section without `drives` goes to all of them.
+  artems = [ "portable" "plus" ];
+  julias = [ "toshiba-1" "toshiba-2" ];
 
   # The server's own pg_dump: a dump from another major version may not restore.
   postgres = config.services.postgresql.finalPackage;
@@ -53,8 +66,13 @@ let
 
   settings = {
     sections = [
-      { name = "archive"; source = "${pictures}/archive"; }
-      (immichFolder "library")
+      { name = "archive"; source = "${pictures}/archive"; drives = artems; }
+      { name = "julia-archive"; source = "${pictures}/julia-archive"; drives = julias; }
+      # library/<person>: each person's folder goes to that person's drives. A
+      # folder that is not named here, a new account's, goes to all four.
+      # FOR NOW her folder stays on his two drives as well, until her own two
+      # are filled and checked. Then: julia = julias.
+      (immichFolder "library" // { only_on = { artem = artems; julia = julias ++ artems; }; })
       (immichFolder "profile")
       (immichFolder "upload")
       # Immich's own nightly dumps, 14 of them, 216 MB each. One that Immich
@@ -62,6 +80,7 @@ let
       # drive's history for 90 days like any other file.
       { name = "immich/db/nightly"; source = "${immich}/backups"; require = [ ".immich" ]; }
       # Waiting to go into Immich; the folder is meant to disappear.
+      # FOR NOW on all four, like her folder above. Then: drives = julias.
       { name = "julia-to-upload"; source = "${pictures}/julia-to-upload"; optional = true; }
     ];
     # Encrypted on the way to the drives (restic). rclone's crypt cannot take
@@ -73,6 +92,7 @@ let
         password_file = "/etc/photo-backup/dropbox-password";
         excludes = [ ".stversions" ".dropbox.cache" ];
         require = [ ".stfolder" ]; # Syncthing's mark that this is the real folder
+        drives = artems;
       }
     ];
     inherit drives;

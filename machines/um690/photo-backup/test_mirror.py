@@ -4,7 +4,8 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
-from mirror import Changes, RsyncFailed, guard, parse_itemized, prune_history, run_rsync
+from mirror import (Changes, RsyncFailed, empty_out, guard, parse_itemized, prune_history,
+                    run_rsync)
 
 
 def write(path: Path, data: bytes = b"x") -> Path:
@@ -113,6 +114,62 @@ class RsyncTest(unittest.TestCase):
         self.assertEqual(len(changes.new), 3)
         for name in names:
             self.assertFalse(os.path.lexists(self.dst / name), name)
+
+    def test_a_skipped_name_is_not_copied_and_the_drives_copy_of_it_goes_to_history(self):
+        write(self.src / "julia" / "2026" / "j.jpg", b"hers")
+        write(self.src / "sub" / "julia" / "kept.jpg", b"not at the top")
+        run_rsync(self.src, self.dst, self.hist, (), dry_run=False)
+        dry = run_rsync(self.src, self.dst, self.hist, (), dry_run=True, skip=("julia",))
+        self.assertEqual((dry.deleted, dry.new, dry.overwritten), (["julia/2026/j.jpg"], [], []))
+        self.assertTrue((self.dst / "julia" / "2026" / "j.jpg").exists())
+        changes = run_rsync(self.src, self.dst, self.hist, (), dry_run=False, skip=("julia",))
+        self.assertEqual(changes.deleted, ["julia/2026/j.jpg"])
+        self.assertFalse((self.dst / "julia").exists())
+        self.assertEqual(tree(self.hist), {"julia/2026/j.jpg": b"hers"})
+        self.assertTrue((self.dst / "sub" / "julia" / "kept.jpg").exists())
+        again = run_rsync(self.src, self.dst, self.hist, (), dry_run=False, skip=("julia",))
+        self.assertEqual((again.deleted, again.new), ([], []))
+
+    def test_a_skipped_name_is_never_copied(self):
+        write(self.src / "julia" / "2026" / "j.jpg", b"hers")
+        changes = run_rsync(self.src, self.dst, self.hist, (), dry_run=False, skip=("julia",))
+        self.assertEqual(len(changes.new), 3)
+        self.assertFalse((self.dst / "julia").exists())
+
+    def test_an_excluded_name_stays_on_the_drive_unlike_a_skipped_one(self):
+        write(self.src / ".stfolder" / "mark", b"m")
+        run_rsync(self.src, self.dst, self.hist, (), dry_run=False)
+        changes = run_rsync(self.src, self.dst, self.hist, (".stfolder",), dry_run=False)
+        self.assertEqual(changes.deleted, [])
+        self.assertTrue((self.dst / ".stfolder" / "mark").exists())
+
+    def test_skipped_names_with_backslashes_wildcards_and_spaces(self):
+        names = ("back\\slash", "star*back\\slash", "q?mark", "br[ack]et", "plain name", " edge ")
+        for name in names:
+            write(self.src / name / "f.jpg", b"f")
+        write(self.src / "starXback\\slash" / "f.jpg", b"not named")
+        run_rsync(self.src, self.dst, self.hist, (), dry_run=False)
+        changes = run_rsync(self.src, self.dst, self.hist, (), dry_run=False, skip=names)
+        self.assertEqual(sorted(changes.deleted), sorted(f"{name}/f.jpg" for name in names))
+        for name in names:
+            self.assertFalse((self.dst / name).exists(), name)
+        self.assertTrue((self.dst / "starXback\\slash" / "f.jpg").exists())
+
+    def test_empty_out_moves_a_whole_folder_into_history(self):
+        run_rsync(self.src, self.dst, self.hist, (), dry_run=False)
+        dry = empty_out(self.dst, self.hist, dry_run=True)
+        self.assertEqual(sorted(dry.deleted), sorted(tree(self.src)))
+        self.assertEqual(tree(self.dst), tree(self.src))
+        self.assertFalse(self.hist.exists())
+        done = empty_out(self.dst, self.hist, dry_run=False)
+        self.assertEqual(sorted(done.deleted), sorted(tree(self.src)))
+        self.assertFalse(self.dst.exists())
+        self.assertEqual(tree(self.hist), tree(self.src))
+
+    def test_empty_out_of_a_folder_that_is_not_there_does_nothing(self):
+        for dry_run in (True, False):
+            self.assertEqual(empty_out(self.dst, self.hist, dry_run=dry_run), Changes())
+        self.assertFalse((self.tmp / "drive").exists())
 
     def test_dry_run_changes_nothing(self):
         fresh = run_rsync(self.src, self.dst, self.hist, (), dry_run=True)

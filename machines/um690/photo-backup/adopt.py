@@ -18,7 +18,7 @@ from typing import Callable, Sequence
 from drive import Drive, DriveError
 from manifest import BadName, sha256_file, walk
 from run import (ADOPTED, BACKUP_DIR, INITIALIZED, MANIFEST, Config, RunFailed, check_source,
-                 human_size, load_manifest, lock, plural)
+                 drive_lock, human_size, load_manifest, lock, plural)
 
 OnMove = Callable[[str, str, int], None]  # old path on the drive, new path in the section, old mtime
 
@@ -191,18 +191,22 @@ def cmd_adopt(cfg: Config, drive: Drive, section_name: str | None, roots: list[s
         if section is None:
             return refuse(f"no section named {section_name}; there are: "
                           f"{', '.join(s.name for s in cfg.all_sections)}")
+        if not cfg.takes(drive.name, section):
+            return refuse(f"the {drive.name} drive does not take {section.name}; it goes to: "
+                          f"{', '.join(section.drives)}")
+        skip = cfg.skipped(drive.name, section)
         if not roots:
             return refuse("give at least one --from folder")
         for root in roots:
             if not root or root.startswith("/") or ".." in Path(root).parts:
                 return refuse(f"--from {root!r}: give a folder relative to the drive's top, without ..")
         try:
-            if check_source(section) is None:
+            if check_source(section, skip) is None:
                 return refuse(f"{section.name}: the folder {section.source} is not there", 1)
         except RunFailed as e:
             return refuse(str(e), 1)
 
-    with lock(cfg):
+    with drive_lock(cfg, drive.name), lock(cfg):
         try:
             drive.mount(read_only=not go)
         except DriveError as e:
@@ -234,7 +238,7 @@ def cmd_adopt(cfg: Config, drive: Drive, section_name: str | None, roots: list[s
 
                 result = adopt(
                     section.source, base / section.name, [drive.root / r for r in roots],
-                    dry_run=not go, excludes=section.excludes, on_move=on_move,
+                    dry_run=not go, excludes=section.excludes + skip, on_move=on_move,
                     sha_of=lambda rel, path: manifest.entries[f"{section.name}/{rel}"].sha256)
                 lines.flush()
                 os.fsync(lines.fileno())

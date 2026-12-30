@@ -1,10 +1,12 @@
 import dataclasses
+import fcntl
 import gzip
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -605,10 +607,10 @@ class RunTest(RunCase):
         write(self.archive / "2022" / "c.jpg", b"photo c")
         real = runmod.run_rsync
 
-        def failing(src, dst, backup_dir, excludes, dry_run):
+        def failing(src, dst, backup_dir, excludes, dry_run, skip=()):
             if not dry_run:
                 raise RsyncFailed(11, "write failed: No space left on device (28)")
-            return real(src, dst, backup_dir, excludes, dry_run)
+            return real(src, dst, backup_dir, excludes, dry_run, skip)
 
         with mock.patch.object(runmod, "run_rsync", failing):
             with self.assertRaises(RunFailed) as caught:
@@ -739,6 +741,114 @@ class RunTest(RunCase):
             (self.base / "SHA256SUMS").read_bytes(),
         )
         self.assertEqual(second.calls[-2:], ["mount-ro", "unmount"])
+
+
+class SideBySideTest(RunCase):
+    """Reading a drive back takes hours and needs nothing the drives share: other drives' runs go on meanwhile."""
+
+    def free(self, name: str = "lock") -> bool:
+        """Could another run take this lock right now?"""
+        with open(self.cfg.mount_root / name, "w") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return True
+
+    def watching(self, what: str, seen: list, name: str = "lock", then=None):
+        """Patch run.WHAT so that each call first notes whether the lock NAME is free."""
+        real = getattr(runmod, what)
+
+        def stand_in(*args, **kw):
+            seen.append(self.free(name))
+            if then:
+                then()
+            return real(*args, **kw)
+
+        return mock.patch.object(runmod, what, stand_in)
+
+    def test_the_shared_lock_is_free_while_the_copies_are_read_back(self):
+        seen = []
+        with self.watching("_check", seen):
+            self.go()
+        self.assertEqual(seen, [True])
+
+    def test_the_shared_lock_is_held_while_files_are_copied(self):
+        seen = []
+        with self.watching("_copy", seen):
+            self.go()
+        self.assertTrue(seen)
+        self.assertEqual(set(seen), {False})
+
+    def test_the_shared_lock_is_held_again_when_the_run_is_written_up(self):
+        seen = []
+        with self.watching("_message", seen):
+            self.go()
+        self.assertEqual(seen, [False])
+
+    def test_the_second_reading_after_a_repair_is_under_the_lock(self):
+        self.go()
+        flip_byte_keeping_stat(self.base / "archive" / "2022" / "a.jpg")
+        seen = []
+        with self.watching("_check", seen):
+            report = self.go(now=NOW + timedelta(days=100))
+        self.assertEqual(report.repaired, ["archive/2022/a.jpg"])
+        self.assertEqual(seen, [True, False])
+
+    def test_the_drives_own_lock_is_held_from_the_copy_to_the_end(self):
+        copying, reading, writing_up = [], [], []
+        with self.watching("_copy", copying, "portable.lock"), \
+                self.watching("_check", reading, "portable.lock"), \
+                self.watching("_message", writing_up, "portable.lock"):
+            self.go()
+        self.assertEqual(set(copying) | set(reading) | set(writing_up), {False})
+        self.assertTrue(self.free("portable.lock"))
+        self.assertTrue(self.free())
+
+    def test_what_another_run_added_to_the_list_of_checksums_is_kept(self):
+        listed = self.cfg.state_dir / "manifest.tsv"
+
+        def another_run():
+            m = Manifest.load(listed)
+            m.entries["julia-archive/new.jpg"] = dataclasses.replace(
+                m.entries["archive/2022/a.jpg"], size=7)
+            m.save(listed)
+
+        with self.watching("_check", [], then=another_run):
+            self.go()
+        self.assertIn("julia-archive/new.jpg", Manifest.load(listed).entries)
+        self.assertEqual((self.base / "manifest.tsv").read_bytes(), listed.read_bytes())
+        self.assertEqual(self.state()["result"], "ok")
+        self.assertNotIn("julia-archive/new.jpg", (self.base / "SHA256SUMS").read_text())
+
+    def test_a_run_stopped_while_reading_does_not_wait_for_the_lock(self):
+        held = []
+
+        def another_run_takes_the_lock_and_this_one_is_stopped():
+            f = open(self.cfg.mount_root / "lock", "w")
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held.append(f)
+            raise SystemExit("signal 15")
+
+        outcome = []
+
+        def go():
+            try:
+                self.go()
+            except BaseException as e:
+                outcome.append(e)
+
+        with self.watching("_check", [], then=another_run_takes_the_lock_and_this_one_is_stopped):
+            t = threading.Thread(target=go, daemon=True)
+            t.start()
+            t.join(10)
+            stuck = t.is_alive()
+        for f in held:
+            f.close()
+        self.assertFalse(stuck, "the stopped run is waiting for the lock")
+        self.assertIsInstance(outcome[0], RunFailed)
+        self.assertEqual(self.state()["result"], "failed")
+        self.assertFalse(self.drive.mounted)
 
 
 class OpenOnTheDesktopTest(RunCase):
@@ -981,6 +1091,232 @@ class ReminderTest(RunCase):
             (cfg.state_dir / f"{name}.json").write_text(json.dumps(
                 {"last_success": (NOW - timedelta(days=age)).isoformat()}))
         self.assertEqual(stale_drives(cfg, NOW), {"plus": 91, "never": None})
+
+
+class WhoTakesWhatTest(RunCase):
+    """Each drive takes its own sections, and of a shared folder its own parts."""
+
+    def setUp(self):
+        super().setUp()
+        self.library = self.tmp / "server" / "library"
+        write(self.library / ".immich", b"")
+        write(self.library / "artem" / "2026" / "a.jpg", b"his photo")
+        write(self.library / "julia" / "2026" / "j.jpg", b"her photo")
+        self.hers = self.tmp / "server" / "julia-archive"
+        write(self.hers / "2019" / "old.jpg", b"her archive")
+        self.cfg = self.split(julia=("toshiba",))
+        self.her_drive = DirDrive("toshiba", self.tmp / "her-drive")
+        self.her_base = self.her_drive.root / BACKUP_DIR
+        write(self.her_base / ".initialized", b"")
+
+    def split(self, julia, archive=("portable",)):
+        return dataclasses.replace(
+            self.cfg,
+            sections=(
+                Section("archive", self.archive, drives=archive),
+                Section("immich/db/nightly", self.dumps, require=(".immich",)),
+                Section("immich/library", self.library, require=(".immich",),
+                        only_on={"artem": ("portable",), "julia": julia}),
+                Section("julia-archive", self.hers, drives=("toshiba",)),
+            ),
+            drives={"portable": "EAA4F316A4F2E44B", "toshiba": "BC9288309287ECE8"})
+
+    def go_hers(self, **kw):
+        kw.setdefault("now", NOW)
+        return run(self.cfg, self.her_drive, notify=lambda *a: self.notices.append(a), **kw)
+
+    def test_a_drive_takes_its_sections_and_its_parts_of_a_shared_one(self):
+        self.go()
+        self.go_hers()
+        self.assertEqual(sorted(p.name for p in self.base.iterdir() if p.is_dir()),
+                         ["archive", "immich"])
+        self.assertEqual(sorted(tree(self.base / "immich" / "library")),
+                         [".immich", "artem/2026/a.jpg"])
+        self.assertEqual(sorted(p.name for p in self.her_base.iterdir() if p.is_dir()),
+                         ["immich", "julia-archive"])
+        self.assertEqual(sorted(tree(self.her_base / "immich" / "library")),
+                         [".immich", "julia/2026/j.jpg"])
+        self.assertEqual(tree(self.her_base / "immich" / "db" / "nightly"), tree(self.dumps))
+        self.assertEqual(tree(self.her_base / "julia-archive"), tree(self.hers))
+
+    def test_a_part_that_no_drive_was_named_for_goes_to_every_drive(self):
+        write(self.library / "kid" / "2026" / "k.jpg", b"a new account")
+        self.go()
+        self.go_hers()
+        for base in (self.base, self.her_base):
+            self.assertEqual((base / "immich/library/kid/2026/k.jpg").read_bytes(), b"a new account")
+
+    def test_sums_list_what_the_drive_took_and_they_check(self):
+        self.go()
+        self.go_hers()
+        mine, hers = ((b / "SHA256SUMS").read_text() for b in (self.base, self.her_base))
+        self.assertIn("  immich/library/artem/2026/a.jpg\n", mine)
+        self.assertNotIn("julia", mine)
+        self.assertIn("  immich/library/julia/2026/j.jpg\n", hers)
+        self.assertIn("  julia-archive/2019/old.jpg\n", hers)
+        self.assertNotIn("artem", hers)
+        self.assertNotIn("  archive/", hers)
+        for base in (self.base, self.her_base):
+            done = subprocess.run(["sha256sum", "--check", "--quiet", "--strict", "SHA256SUMS"],
+                                  cwd=base, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_what_went_to_the_other_drive_is_not_missed_on_this_one(self):
+        self.go(now=NOW - timedelta(days=2))
+        self.go_hers(now=NOW - timedelta(days=1))
+        report = self.go()
+        self.assertEqual(report.copied, [])
+        self.assertEqual(self.state()["result"], "ok")
+        self.assertFalse((self.base / "immich" / "library" / "julia").exists())
+
+    def test_the_servers_checksums_cover_every_part_whichever_drive_ran(self):
+        self.go()
+        entries = Manifest.load(self.cfg.state_dir / "manifest.tsv").entries
+        self.assertIn("immich/library/artem/2026/a.jpg", entries)
+        self.assertIn("immich/library/julia/2026/j.jpg", entries)
+        self.assertNotIn("julia-archive/2019/old.jpg", entries)  # not this drive's: left unread
+        self.go_hers()
+        entries = Manifest.load(self.cfg.state_dir / "manifest.tsv").entries
+        self.assertIn("julia-archive/2019/old.jpg", entries)
+        self.assertIn("archive/2022/a.jpg", entries)
+
+    def test_a_part_the_drive_no_longer_takes_moves_to_its_history(self):
+        self.cfg = self.split(julia=("portable", "toshiba"))
+        self.go(now=NOW - timedelta(days=1))
+        self.assertTrue((self.base / "immich/library/julia/2026/j.jpg").exists())
+        self.cfg = self.split(julia=("toshiba",))
+        report = self.go()
+        self.assertFalse((self.base / "immich" / "library" / "julia").exists())
+        self.assertEqual(tree(self.base / ".history" / RUN / "immich" / "library"),
+                         {"julia/2026/j.jpg": b"her photo"})
+        self.assertEqual(report.history_files, 1)
+        self.assertNotIn("julia", (self.base / "SHA256SUMS").read_text())
+        self.assertEqual((self.base / "immich/library/artem/2026/a.jpg").read_bytes(), b"his photo")
+
+    def test_the_guard_stops_a_large_part_from_leaving_and_says_why(self):
+        for i in range(1200):
+            write(self.library / "julia" / "2025" / f"{i:04}.jpg", b"j")
+        self.cfg = self.split(julia=("portable", "toshiba"))
+        self.go(now=NOW - timedelta(days=1))
+        self.cfg = self.split(julia=("toshiba",))
+        before = tree(self.base)
+        with self.assertRaises(RunFailed) as caught:
+            self.go()
+        self.assertIn("would delete 1,201", str(caught.exception))
+        self.assertIn("this drive no longer takes julia", str(caught.exception))
+        self.assertIn("--force immich/library", str(caught.exception))
+        self.assertEqual(tree(self.base), before)
+        self.go(force=("immich/library",))
+        self.assertEqual(len(tree(self.base / ".history" / RUN / "immich" / "library" / "julia")), 1201)
+
+    def test_a_section_the_drive_no_longer_takes_moves_to_its_history(self):
+        self.cfg = self.split(julia=("toshiba",), archive=("portable", "toshiba"))
+        self.go_hers(now=NOW - timedelta(days=1))
+        self.assertTrue((self.her_base / "archive" / "2022" / "a.jpg").exists())
+        self.cfg = self.split(julia=("toshiba",))
+        report = self.go_hers()
+        self.assertFalse((self.her_base / "archive").exists())
+        self.assertEqual(tree(self.her_base / ".history" / RUN / "archive"), tree(self.archive))
+        self.assertEqual(report.history_files, 2)
+        self.assertNotIn("  archive/", (self.her_base / "SHA256SUMS").read_text())
+        self.assertEqual(tree(self.her_base / "julia-archive"), tree(self.hers))
+
+    def test_the_guard_stops_a_large_section_from_leaving(self):
+        for i in range(1200):
+            write(self.archive / "many" / f"{i:04}.jpg", b"m")
+        self.cfg = self.split(julia=("toshiba",), archive=("portable", "toshiba"))
+        self.go_hers(now=NOW - timedelta(days=1))
+        self.cfg = self.split(julia=("toshiba",))
+        before = tree(self.her_base)
+        with self.assertRaises(RunFailed) as caught:
+            self.go_hers()
+        self.assertIn("archive: this drive no longer takes it", str(caught.exception))
+        self.assertIn("1,202", str(caught.exception))
+        self.assertIn("--force archive", str(caught.exception))
+        self.assertEqual(tree(self.her_base), before)
+        self.go_hers(force=("archive",))
+        self.assertFalse((self.her_base / "archive").exists())
+
+    def test_the_guard_counts_only_the_drives_own_part(self):
+        # 5% of a large library that is mostly someone else's must not hide a loss here.
+        for name in ("j2.jpg", "j3.jpg"):
+            write(self.library / "julia" / "2026" / name, b"more of hers")
+        with mock.patch.object(runmod, "guard", wraps=runmod.guard) as guard:
+            self.go()
+        counted = [call.args[1] for call in guard.call_args_list]
+        self.assertEqual(counted[:3], [2, 2, 2])  # the library: .immich and artem's one photo
+        self.assertNotIn(5, counted)
+
+    def test_a_missing_folder_of_another_drives_section_does_not_stop_this_one(self):
+        shutil.rmtree(self.hers)
+        self.go()
+        self.assertEqual(self.state()["result"], "ok")
+
+
+class VaultDrivesTest(VaultSectionTest):
+    def setUp(self):
+        super().setUp()
+        self.vault = dataclasses.replace(self.vault, drives=("portable",))
+        self.cfg = dataclasses.replace(self.cfg, vaults=(self.vault,),
+                                       drives={"portable": "A", "toshiba": "B"})
+        self.other = DirDrive("toshiba", self.tmp / "other-drive")
+        write(self.other.root / BACKUP_DIR / ".initialized", b"")
+
+    def test_a_drive_it_is_not_for_gets_no_encrypted_copy_and_makes_none(self):
+        report = run(self.cfg, self.other, now=NOW, notify=lambda *a: None)
+        self.assertFalse((self.other.root / BACKUP_DIR / "dropbox").exists())
+        self.assertFalse(self.repo.exists())
+        self.assertNotIn("dropbox", (self.other.root / BACKUP_DIR / "SHA256SUMS").read_text())
+        self.assertEqual(len(report.copied), 4)
+
+
+class WhoTakesWhatConfigTest(RunCase):
+    def config(self, **section):
+        path = self.tmp / "config.json"
+        path.write_text(json.dumps({
+            "sections": [dict({"name": "library", "source": "/x/library"}, **section)],
+            "encrypted": [{"name": "papers", "source": "/home/artem/Papers",
+                           "password_file": "/etc/p", "drives": ["portable"]}],
+            "drives": {"portable": "A", "toshiba": "B"},
+            "state_dir": "/s", "mount_root": "/m"}))
+        return Config.from_json(path)
+
+    def test_drives_and_parts_are_read(self):
+        cfg = self.config(drives=["toshiba"], only_on={"julia": ["toshiba"]})
+        self.assertEqual(cfg.sections[0].drives, ("toshiba",))
+        self.assertEqual(cfg.sections[0].only_on, {"julia": ("toshiba",)})
+        self.assertEqual(cfg.vaults[0].drives, ("portable",))
+        self.assertEqual([s.name for s in cfg.sections_for("toshiba")], ["library"])
+        self.assertEqual([s.name for s in cfg.sections_for("portable")], [])
+        self.assertEqual([v.name for v in cfg.vaults_for("portable")], ["papers"])
+        self.assertEqual(cfg.vaults_for("toshiba"), ())
+
+    def test_without_them_every_drive_takes_everything(self):
+        cfg = self.config()
+        self.assertIsNone(cfg.sections[0].drives)
+        self.assertEqual([s.name for s in cfg.sections_for("portable")], ["library"])
+        self.assertEqual(cfg.skipped("portable", cfg.sections[0]), ())
+
+    def test_the_parts_a_drive_skips(self):
+        cfg = self.config(only_on={"julia": ["toshiba"], "artem": ["portable"]})
+        self.assertEqual(cfg.skipped("portable", cfg.sections[0]), ("julia",))
+        self.assertEqual(cfg.skipped("toshiba", cfg.sections[0]), ("artem",))
+
+    def test_a_drive_that_does_not_exist_is_rejected(self):
+        for section in ({"drives": ["portabel"]}, {"only_on": {"julia": ["portabel"]}}):
+            with self.assertRaises(ValueError, msg=section) as caught:
+                self.config(**section)
+            self.assertIn("portabel", str(caught.exception))
+
+    def test_a_section_or_part_for_no_drive_is_rejected(self):
+        for section in ({"drives": []}, {"only_on": {"julia": []}}):
+            with self.assertRaises(ValueError, msg=section):
+                self.config(**section)
+
+    def test_a_part_is_a_name_at_the_top_of_the_folder(self):
+        for name in ("julia/2026", "", ".", ".."):
+            with self.assertRaises(ValueError, msg=name):
+                self.config(only_on={name: ["toshiba"]})
 
 
 if __name__ == "__main__":
