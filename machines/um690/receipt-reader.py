@@ -60,7 +60,7 @@ A field you are unsure of is "": better empty than guessed. If the photo is not 
 - currency: "" for {default}, the usual one, and when the receipt does not plainly show another. If it plainly shows one of these, that one as written here: {", ".join(others) or "(none)"}. If it is plainly in a currency not named here, "other".
 - date: the date of the purchase, as YYYY-MM-DD.
 - payee: the shop's name as the list of payees below has it, if it is there (GIANT #6042 is Giant); else a short clean name.
-- category: the usual category of that payee, if the list gives one; else the best fit from the list of categories. Always exactly as listed.
+- category: the usual category of that payee, if the list gives one, unless the purchase as a whole plainly belongs to another category in the list (a supermarket whose usual category is alcohol, but this time the basket is groceries, or the other way round). Judge by the kind of shop and the whole purchase, never by a single item: a restaurant bill with drinks on it is still a restaurant bill. With no usual category, the best fit from the list; "" if none is plain. Always exactly as listed.
 - account: the account in the list below with the same last four digits as the card on the receipt, exactly as listed; "" if none has them.
 - note: up to five words on what was bought.
 
