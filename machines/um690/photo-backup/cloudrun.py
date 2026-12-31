@@ -23,6 +23,7 @@ from typing import Collection
 import cloud
 import mirror
 import vault
+from alert import send_alert
 from cloud import CloudFailed
 from manifest import BadName, Entry, Manifest, ManifestDamaged, sha256_file
 from run import (CLOUD, FRESH, GUIDE, MANIFEST, Config, Notify, Report, RunFailed, _flock,
@@ -410,6 +411,8 @@ def cloud_run(cfg: Config, *, force: Collection[str] = (), now: datetime | None 
                 save_state(cfg, CLOUD, new)
             except OSError as e:
                 log.error("could not record the failure: %s", e)
+                if result == "failed":
+                    send_alert(cfg.alert, "Cloud: backup FAILED")  # the reminder will not know
             if result == "failed":
                 notify("Cloud: backup FAILED", reason, True)
             return RunFailed(reason)

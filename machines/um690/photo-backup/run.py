@@ -365,15 +365,10 @@ def desktop_notifier(user: str | None) -> Notify:
 
 
 def notifier(cfg: Config) -> Notify:
-    """The desktop hears everything; a failure is also sent out, by its heading alone."""
-    desktop = desktop_notifier(cfg.notify_user)
-
-    def send(heading: str, body: str, critical: bool) -> None:
-        desktop(heading, body, critical)
-        if critical:
-            send_alert(cfg.alert, heading)
-
-    return send
+    """The desktop hears everything at once. No email goes out from here: many a
+    failure is mended within the hour, so `photo-backup reminder` sends out, once
+    a day, those that still stand."""
+    return desktop_notifier(cfg.notify_user)
 
 
 # ---------------------------------------------------------------- a run
@@ -831,6 +826,7 @@ def _locked_run(cfg: Config, drive: Drive, force: tuple[str, ...], now: datetime
             save_state(cfg, drive.name, new)
         except OSError as e:  # a full disk must not swallow the failure itself
             log.error("could not record the failure: %s", e)
+            send_alert(cfg.alert, f"{title(drive.name)}: backup FAILED")  # the reminder will not know
         return RunFailed(reason)
 
     try:

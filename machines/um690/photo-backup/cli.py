@@ -113,8 +113,8 @@ def _saved(cfg: Config, name: str) -> dict:
 def cmd_reminder(cfg: Config, now: datetime) -> int:
     """Daily: name the drives with no recent backup, and send out whatever failure still stands.
 
-    The second in case GitHub could not be reached, or nobody had logged in
-    yet, when it happened. send_alert keeps this from becoming a daily email.
+    The second is the only way a failure becomes an email: what was mended by
+    the morning never does. send_alert keeps it from becoming a daily one.
     """
     notify = notifier(cfg)
     for name in cfg.drives:

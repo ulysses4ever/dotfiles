@@ -48,8 +48,9 @@
 #   sudo photo-backup adopt NAME --go
 #                                mark the drive ready; a run refuses it before
 #
-# A failure is a failed unit, a notice on the desktop, and an issue in this
-# repository, which GitHub mails to its owner (2026-12-28). The repository is
+# A failure is a failed unit and a notice on the desktop at once. If it still
+# stands at 10:00, photo-backup-reminder opens an issue in this repository,
+# which GitHub mails to its owner (2026-12-28, 2026-12-31). The repository is
 # public, so the issue says only what kind of thing failed.
 { config, lib, pkgs, ... }:
 
@@ -269,8 +270,8 @@ in
   };
 
   # Fails, with a notice, while a drive has had no backup for 90 days or the
-  # cloud none for a week. Also sends out failures that still stand, in case
-  # GitHub was out of reach at the time.
+  # cloud none for a week. Also sends out, by email, the failures that still
+  # stand.
   systemd.services.photo-backup-reminder = {
     description = "Remind about a backup drive that has not been plugged in";
     wants = [ "network-online.target" ];

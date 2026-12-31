@@ -957,15 +957,22 @@ class NotifierTest(RunCase):
         self.addCleanup(patcher.stop)
         return send
 
-    def test_a_failure_goes_to_the_desktop_and_to_github_without_its_details(self):
+    def test_a_failure_is_told_on_the_desktop_and_no_email_goes_out_yet(self):
+        """It may be mended within the hour; the daily reminder sends out what still stands."""
         self.notifier()("Portable: backup FAILED", "archive/x.jpg is damaged", True)
         self.assertEqual(self.notices, [("Portable: backup FAILED", "archive/x.jpg is damaged", True)])
-        self.assertEqual(self.alerts, ["Portable: backup FAILED"])
-
-    def test_good_news_stays_on_the_desktop(self):
-        self.notifier()("Portable: backup done", "4 new files", False)
-        self.assertEqual(len(self.notices), 1)
         self.assertEqual(self.alerts, [])
+
+    def test_a_failure_that_cannot_be_recorded_is_sent_at_once(self):
+        """The reminder would never learn of it."""
+        self.notifier()
+        shutil.rmtree(self.archive)
+
+        def full(*args):
+            raise OSError(28, "No space left on device")
+        with mock.patch.object(runmod, "save_state", full), self.assertRaises(RunFailed):
+            self.go()
+        self.assertEqual(self.alerts, ["Portable: backup FAILED"])
 
 
 class ConfigTest(RunCase):

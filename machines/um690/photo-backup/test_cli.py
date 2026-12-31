@@ -97,7 +97,7 @@ class ReminderTest(CliCase):
         self.assertEqual(self.alerts, ["Plus: no backup for over 90 days"])
 
     def test_a_failure_that_still_stands_is_sent_again(self):
-        """GitHub may have been out of reach, or nobody logged in, when it happened."""
+        """This is what sends the email: what was mended before the morning never becomes one."""
         self.set_state("portable", 1, result="failed")
         self.set_state("plus", 1)
         (self.state / "restore-test.json").write_text(json.dumps(
@@ -216,7 +216,9 @@ class VerifyServerTest(CliCase):
         self.assertIn("archive/a.jpg", out)
         self.assertTrue(self.notices[0][2])
         self.assertIn("archive/a.jpg", self.notices[0][1])
-        self.assertEqual(self.alerts, ["Server: photo files damaged"])
+        self.assertEqual(self.alerts, [])
+        self.call("reminder")  # the next morning
+        self.assertIn("Server: photo files damaged", self.alerts)
 
 
 class RunCommandTest(CliCase):

@@ -336,6 +336,19 @@ class TroubleTest(CloudRunCase):
         self.assertNotIn("archive/2022/a.jpg", self.record())
 
 
+class UnrecordedTest(CloudRunCase):
+    def test_a_failure_that_cannot_be_recorded_is_sent_at_once(self):
+        shutil.rmtree(self.archive)
+        alerts = []
+
+        def full(*args):
+            raise OSError(28, "No space left on device")
+        with mock.patch.object(cloudrun, "save_state", full), \
+                mock.patch.object(cloudrun, "send_alert", lambda cfg, heading: alerts.append(heading)):
+            self.failing()
+        self.assertEqual(alerts, ["Cloud: backup FAILED"])
+
+
 class SampleTest(CloudRunCase):
     """Once a year some files are thawed, brought back and compared."""
 
