@@ -460,15 +460,18 @@ With prefix arg EXTERNAL, open it in the system browser instead."
 ;; show them, through `claude attach': closing a buffer or restarting Emacs
 ;; leaves a session running, and after a reboot attaching wakes it. SPC o c
 ;; starts a session that way, offering its name for the buffer's name too. ←
-;; in a session Claude runs in the terminal itself moves it there as well.
+;; in a session Claude runs in the terminal itself moves it there as well, and
+;; ← in any session leads to Claude's agent view, `claude agents', where another
+;; one can be picked for the same terminal; the terminal's title then names it.
 ;; Once a minute, the sessions are recorded, each with the vterm buffer showing
-;; it, if one does, and that buffer's workspaces, and so are buffers with
-;; Claude's agent view, `claude agents'. A session that stops while Emacs runs
-;; was ended on purpose and leaves the record; one that an Emacs restart or a
-;; reboot killed stays in it. SPC o C reopens the buffers, in their workspaces,
-;; and restarts what the record has that isn't running, in the background. It
-;; follows a conversation that went on in another session, as a busy one does
-;; when its terminal hangs up, and it never starts a conversation twice.
+;; it, if one does, and that buffer's workspaces, and the buffers are named
+;; *vterm*cc*NAME. A session that stops while Emacs runs was ended on purpose
+;; and leaves the record; one that an Emacs restart or a reboot killed stays in
+;; it. SPC o C reopens the buffers, in their workspaces, and restarts what the
+;; record has that isn't running, in the background. It follows a conversation
+;; that went on in another session, as a busy one does when its terminal hangs
+;; up, and it never starts a conversation twice. SPC o . picks one of the
+;; buffers and shows it in its workspace.
 (defvar +claude-program "claude")
 (defvar +claude-new-session-args
   '("--model" "claude-opus-5-5" "--effort" "max" "--remote-control")
@@ -487,6 +490,15 @@ With prefix arg EXTERNAL, open it in the system browser instead."
 press can't reopen it again: while its buffer lives, or for two minutes after a
 respawn, before Claude lists it as running.")
 (defvar +claude--timer nil)
+(defvar-local +claude--title nil
+  "The title last given to this vterm buffer's terminal.")
+(defvar-local +claude--showing nil
+  "Id of the background session this vterm buffer was last seen to show.")
+
+;; vterm drops the title unless it is to name the buffer (`vterm-buffer-name-string')
+(defun +claude--note-title (title)
+  (setq +claude--title title))
+(advice-add 'vterm--set-title :before #'+claude--note-title)
 
 ;; --all adds the background sessions that aren't running: stopped or done
 (defconst +claude--agents-command "exec \"$0\" agents --json --all 2>/dev/null")
@@ -537,15 +549,18 @@ A failed listing skips the call, so it can't pass for no sessions running."
                                          (ignore-errors (insert-file-contents-literally file))
                                          (buffer-string))))))
 
-(defun +claude--args (pid)
-  "The arguments of the Claude that process PID runs, if it runs one."
+(defun +claude--argv (pid)
+  "The command line of the Claude that process PID runs, if it runs one."
   (let ((argv (with-temp-buffer
                 (ignore-errors
                   (insert-file-contents-literally (format "/proc/%d/cmdline" pid)))
                 (split-string (buffer-string) "\0" t))))
-    (cdr (cl-member-if (lambda (arg)
-                         (member (file-name-nondirectory arg) '("claude" ".claude-wrapped")))
-                       argv))))
+    ;; Nix calls a wrapped program .claude-wrapped, and adds a _ each time it
+    ;; wraps it again
+    (cl-member-if (lambda (arg)
+                    (string-match-p "\\`\\(?:claude\\|\\.claude-wrapped_*\\)\\'"
+                                    (file-name-nondirectory arg)))
+                  argv)))
 
 (defun +claude--in-vterm-buffers ()
   "The processes running in vterm buffers, as (PID . BUFFER): what the shells
@@ -555,7 +570,7 @@ started, and what any of that but Claude started in turn, as `nix shell' does."
            when (and shell (eq (buffer-local-value 'major-mode buffer) 'vterm-mode))
            nconc (cl-loop for pid in (+claude--children (process-id shell))
                           collect (cons pid buffer)
-                          unless (+claude--args pid)
+                          unless (+claude--argv pid)
                           nconc (mapcar (lambda (child) (cons child buffer))
                                         (+claude--children pid)))))
 
@@ -584,7 +599,7 @@ in a terminal Emacs can't see, say."
   (cl-loop for file in (file-expand-wildcards (expand-file-name "sessions/*.json" +claude-dir))
            for pid = (string-to-number (file-name-base file))
            thereis (and (> pid 0)
-                        (+claude--args pid) ; alive, and still Claude
+                        (+claude--argv pid) ; alive, and still Claude
                         (equal (plist-get (+claude--registration pid) :sessionId) session))))
 
 (defun +claude--continued-in (session)
@@ -624,57 +639,60 @@ means the old session was resumed after all, and the mark no longer holds."
                              (equal (plist-get s :sessionId) session)))
             sessions))
 
+(defun +claude--titled (buffer sessions)
+  "The background SESSIONS that the title of BUFFER's terminal names, by id."
+  (when-let* ((title (buffer-local-value '+claude--title buffer)))
+    (cl-loop for session in sessions
+             for name = (plist-get session :name)
+             when (and name (equal (plist-get session :kind) "background")
+                       ;; Claude may put a symbol before the name, as while it works
+                       (string-match-p (concat "\\`\\(?:. \\)?" (regexp-quote name) "\\'")
+                                       title))
+             collect (plist-get session :id))))
+
 (defun +claude--viewers (sessions processes)
-  "The background SESSIONS that vterm PROCESSES show, as (ID . BUFFER): through
-`claude attach ID', or as the Claude whose session left it for the background."
-  (cl-loop for (pid . buffer) in processes
-           for args = (+claude--args pid)
-           for id = (if (equal (car args) "attach")
-                        (let ((arg (cadr args)))
-                          (if (and arg (string-match-p "\\`[0-9a-f]\\{8\\}\\'" arg))
-                              arg
-                            (plist-get (+claude--job arg sessions) :id)))
-                      ;; a Claude listed with its pid runs its own session
-                      (when-let* (((not (seq-find (lambda (s) (eql (plist-get s :pid) pid))
-                                                  sessions)))
-                                  (self (+claude--registration pid)))
-                        (or (plist-get self :parkedJobId)
-                            (when-let* ((session (plist-get self :sessionId))
-                                        (now (+claude--now session))
-                                        ((not (equal now session))))
-                              (plist-get (+claude--job now sessions) :id)))))
-           when id collect (cons id buffer)))
+  "The background SESSIONS that vterm PROCESSES show, as (ID . BUFFER).
+`claude attach ID' shows ID. After ←, there or in a Claude whose own session
+went to the background, the terminal shows what was picked in Claude's agent
+view, by its title, or that view itself. With the view, a buffer still counts
+as showing the session it showed before, while no other buffer does."
+  (let (viewers viewing)
+    (pcase-dolist (`(,pid . ,buffer) processes)
+      (when-let* ((argv (+claude--argv pid))
+                  ;; a Claude listed with its pid runs its own session
+                  ((not (seq-find (lambda (s) (eql (plist-get s :pid) pid)) sessions))))
+        (let* ((arg (and (equal (cadr argv) "attach") (nth 2 argv)))
+               (titled (+claude--titled buffer sessions))
+               (last (buffer-local-value '+claude--showing buffer))
+               (id (cond ((and arg (string-match-p "\\`[0-9a-f]\\{8\\}\\'" arg)) arg)
+                         ((and arg (plist-get (+claude--job arg sessions) :id)))
+                         ((member last titled) last) ; of several with that name
+                         (t (car titled)))))
+          (if id
+              (push (cons id buffer) viewers)
+            (push (cons pid buffer) viewing)))))
+    (pcase-dolist (`(,pid . ,buffer) (nreverse viewing))
+      (when-let* ((id (or (buffer-local-value '+claude--showing buffer)
+                          (when-let* ((self (+claude--registration pid)))
+                            (or (plist-get self :parkedJobId)
+                                (when-let* ((session (plist-get self :sessionId))
+                                            (now (+claude--now session))
+                                            ((not (equal now session))))
+                                  (plist-get (+claude--job now sessions) :id))))))
+                  ((not (assoc id viewers))))
+        (push (cons id buffer) viewers)))
+    (pcase-dolist (`(,id . ,buffer) viewers)
+      (with-current-buffer buffer (setq +claude--showing id)))
+    (nreverse viewers)))
 
-(defun +claude--agent-views (processes)
-  "The vterm PROCESSES running Claude's agent view, `claude agents', in the form
-they are recorded in. Showing no session of its own, one is known by its buffer."
-  (cl-loop for (pid . buffer) in processes
-           for args = (+claude--args pid)
-           when (and (equal (car args) "agents") (not (member "--json" args)))
-           collect (list :session (concat "agents:" (buffer-name buffer))
-                         :agents t
-                         :buffer (buffer-name buffer)
-                         :workspaces (+claude--workspaces-of buffer)
-                         :dir (buffer-local-value 'default-directory buffer))))
-
-(defun +claude--views (sessions processes record)
-  "What the vterm PROCESSES show, as (VIEWERS . AGENT-VIEWS): VIEWERS as (ID .
-BUFFER) for background SESSIONS, AGENT-VIEWS in recorded form. A buffer switched
-to the agent list, with ← in a session, still shows the session it showed
-before, by RECORD, while no other buffer does."
-  (let* ((viewers (+claude--viewers sessions processes))
-         sticky
-         (views (cl-loop for view in (+claude--agent-views processes)
-                         for name = (plist-get view :buffer)
-                         for id = (plist-get (seq-find (lambda (e)
-                                                         (and (plist-get e :background)
-                                                              (equal (plist-get e :buffer) name)))
-                                                       record)
-                                             :background)
-                         if (and id (not (assoc id viewers)) (not (assoc id sticky)))
-                         do (push (cons id (get-buffer name)) sticky)
-                         else collect view)))
-    (cons (append viewers (nreverse sticky)) views)))
+(defun +claude--by-buffer (sessions processes viewers)
+  "The SESSIONS in vterm buffers, as (BUFFER . SESSION): those that VIEWERS says
+are shown, and those running in PROCESSES."
+  (cl-loop for (key . buffer) in (append viewers processes) ; an id, or a pid
+           for session = (seq-find (lambda (s) (member key (list (plist-get s :id)
+                                                                 (plist-get s :pid))))
+                                   sessions)
+           when session collect (cons buffer session)))
 
 (defun +claude--workspaces-of (buffer)
   "The names of the workspaces BUFFER belongs to."
@@ -695,7 +713,7 @@ before, by RECORD, while no other buffer does."
                          :buffer (buffer-name buffer)
                          :workspaces (+claude--workspaces-of buffer)
                          :dir (plist-get session :cwd)
-                         :flags (+claude--flags (+claude--args pid)))))
+                         :flags (+claude--flags (cdr (+claude--argv pid))))))
 
 (defun +claude--in-background (sessions viewers)
   "The background SESSIONS running or shown, in the form they are recorded in,
@@ -735,11 +753,30 @@ BUFFER."
           (persp-remove-buffer buffer (+workspace-current))))))
   buffer)
 
+(defun +claude--buffer-name (old name)
+  "What to call the vterm buffer with the session NAME, so far called OLD:
+*vterm*cc*NAME, or *vterm*cc*TEXT if OLD is *vterm*TEXT. Any other OLD stays."
+  (cond ((null old) (concat "*vterm*cc*" name))
+        ((string-match "\\`\\*vterm\\*\\(?:cc\\*\\)?\\(.*?\\)\\(?:<[0-9]+>\\)?\\'" old)
+         (let ((text (match-string 1 old)))
+           (concat "*vterm*cc*" (if (equal text "") name text))))
+        (t old)))
+
+(defun +claude--name-buffers (by-buffer)
+  "Name the vterm buffers of BY-BUFFER, as (BUFFER . SESSION), after Claude."
+  (pcase-dolist (`(,buffer . ,session) by-buffer)
+    (let* ((old (buffer-name buffer))
+           (new (+claude--buffer-name old (plist-get session :name))))
+      (unless (or (string-prefix-p "*vterm*cc*" old) (equal new old))
+        (with-current-buffer buffer (rename-buffer new t))))))
+
 (defun +claude--read-record ()
-  (ignore-errors
-    (with-temp-buffer
-      (insert-file-contents +claude-sessions-file)
-      (read (current-buffer)))))
+  ;; earlier versions also recorded buffers with the agent view, as :agents
+  (seq-remove (lambda (entry) (plist-get entry :agents))
+              (ignore-errors
+                (with-temp-buffer
+                  (insert-file-contents +claude-sessions-file)
+                  (read (current-buffer))))))
 
 (defun +claude--write-record (record)
   (make-directory (file-name-directory +claude-sessions-file) t) ; new hosts lack it
@@ -806,12 +843,11 @@ none yet."
   (when (executable-find +claude-program)
     (+claude--agents-async
      (lambda (sessions)
-       (pcase-let* ((processes (+claude--in-vterm-buffers))
-                    (`(,viewers . ,views)
-                     (+claude--views sessions processes (+claude--read-record))))
+       (let* ((processes (+claude--in-vterm-buffers))
+              (viewers (+claude--viewers sessions processes)))
+         (+claude--name-buffers (+claude--by-buffer sessions processes viewers))
          (+claude--record (append (+claude--in-vterms sessions processes)
-                                  (+claude--in-background sessions viewers)
-                                  views)))))))
+                                  (+claude--in-background sessions viewers))))))))
 
 (defun +claude--shell-command (args)
   "The command line running Claude with ARGS, quoted for the vterm shell."
@@ -844,7 +880,6 @@ copy, brand new, is deleted again, and nothing is returned."
              (id (and (string-match "backgrounded\\W+\\([0-9a-f]\\{8\\}\\)" output)
                       (match-string 1 output))))
         (cond
-         ;; e.g. in a folder Claude doesn't trust yet: `claude' there once asks
          ((null id) (user-error "Claude: %s" output))
          ((string-match "started a copy \\(?:of that conversation \\)?as \\([0-9a-f]\\{8\\}\\)"
                         output)
@@ -853,8 +888,19 @@ copy, brand new, is deleted again, and nothing is returned."
           (user-error "Claude: %s" output))
          (t id))))))
 
+(defun +claude--background-args (dir args)
+  "Start Claude with ARGS in the background, in DIR, and return the arguments
+that show the session in a terminal. Those are ARGS themselves where only a
+terminal will do, for Claude to ask whether to trust DIR, as it does every time
+in the home directory; ← then moves the session to the background."
+  (condition-case err
+      (list "attach" (+claude--start-background dir args))
+    (user-error (if (string-match-p "not trusted" (error-message-string err))
+                    args
+                  (signal (car err) (cdr err))))))
+
 (defun +claude--label (entry)
-  (format "%s  %s  [%s]" (or (plist-get entry :name) "agent view")
+  (format "%s  %s  [%s]" (plist-get entry :name)
           (abbreviate-file-name (plist-get entry :dir))
           (if (plist-get entry :buffer)
               (string-join (plist-get entry :workspaces) ", ")
@@ -863,13 +909,7 @@ copy, brand new, is deleted again, and nothing is returned."
 (defun +claude--plan (entry sessions shown)
   "What reopening the recorded ENTRY takes, given the listed SESSIONS and the
 ids of those SHOWN in vterm buffers: nil, (attach ID), (respawn ID) or (resume
-SESSION), or (agents KEY) for an agent view."
-  (if (plist-get entry :agents)
-      (unless (member (plist-get entry :session) shown)
-        (list 'agents (plist-get entry :session)))
-    (+claude--session-plan entry sessions shown)))
-
-(defun +claude--session-plan (entry sessions shown)
+SESSION)."
   (let* ((recorded (plist-get entry :session))
          (now (+claude--now recorded))
          (job (or (+claude--job now sessions)
@@ -906,40 +946,31 @@ SESSION), or (agents KEY) for an agent view."
   "Reopen the recorded Claude sessions that aren't running or aren't shown.
 A session's vterm buffer reopens as `claude attach', which wakes the session if
 it isn't running. One that Claude ran in the terminal itself, and that died
-with Emacs, goes on in the background first, under the same id; one in the
-background without a buffer is just respawned. Claude's continued-in marks lead
-to where a conversation went on, so its latest form reopens, and no
-conversation starts twice. Buffers keep their old names, or take the
-session's in place of a default `*vterm*' one, and go back into their
-workspaces. A buffer that had Claude's agent view gets it again. With a prefix
-argument, pick which to reopen; the rest are forgotten."
+with Emacs, goes on in the background first, under the same id, or in the
+terminal again where Claude has to ask for trust; one in the background without
+a buffer is just respawned. Claude's continued-in marks lead to where a
+conversation went on, so its latest form reopens, and no conversation starts
+twice. Buffers get their names back, as `+claude--buffer-name' has them, and go
+back into their workspaces. With a prefix argument, pick which to reopen; the
+rest are forgotten."
   (interactive "P")
-  (pcase-let*
+  (let*
       ((sessions (+claude--agents))
        (processes (+claude--in-vterm-buffers))
        (record (+claude--read-record))
-       (`(,viewers . ,views) (+claude--views sessions processes record))
-       (shown (append (mapcar #'car viewers)
+       (shown (append (mapcar #'car (+claude--viewers sessions processes))
                       (mapcar (lambda (s) (plist-get s :session))
-                              (append (+claude--in-vterms sessions processes) views))
+                              (+claude--in-vterms sessions processes))
                       (mapcar #'car (setq +claude--reopened
                                           (seq-filter #'+claude--reopening-p
                                                       +claude--reopened)))))
-       ;; Of two entries for one conversation, one with a buffer wins; an agent
-       ;; view gives way to a session last seen in its buffer.
+       ;; of two entries for one conversation, one with a buffer wins
        (todo (cl-loop with targets = nil
-                      with buffers = nil
-                      for entry in (seq-sort-by (lambda (e)
-                                                  (cond ((plist-get e :agents) 1)
-                                                        ((plist-get e :buffer) 0)
-                                                        (t 2)))
+                      for entry in (seq-sort-by (lambda (e) (if (plist-get e :buffer) 0 1))
                                                 #'< record)
                       for plan = (+claude--plan entry sessions shown)
-                      when (and plan
-                                (not (member (cadr plan) targets))
-                                (not (and (eq (car plan) 'agents)
-                                          (member (plist-get entry :buffer) buffers))))
-                      do (push (cadr plan) targets) (push (plist-get entry :buffer) buffers)
+                      when (and plan (not (member (cadr plan) targets)))
+                      do (push (cadr plan) targets)
                       and collect (cons entry plan)))
        (failed nil))
     (when pick
@@ -952,11 +983,7 @@ argument, pick which to reopen; the rest are forgotten."
         (setq todo (seq-filter (lambda (x) (member (+claude--label (car x)) chosen)) todo))))
     (pcase-dolist (`(,entry . ,plan) todo)
       (let* ((name (plist-get entry :name))
-             (old (plist-get entry :buffer))
-             (buffer (if (or (null old)
-                             (and name (string-match-p "\\`\\*vterm\\*\\(<[0-9]+>\\)?\\'" old)))
-                         (concat "*vterm*" name)
-                       old))
+             (buffer (+claude--buffer-name (plist-get entry :buffer) name))
              (dir (plist-get entry :dir))
              (flags (plist-get entry :flags))
              (show (lambda (args)
@@ -969,19 +996,17 @@ argument, pick which to reopen; the rest are forgotten."
                            (call-process +claude-program nil 0 nil "respawn" id)
                            (current-time))
                           (`(attach ,id) (funcall show (list "attach" id)))
-                          (`(agents ,_) (funcall show (list "agents")))
                           (`(resume ,session)
                            (funcall show
-                                    (list "attach"
-                                          (+claude--start-background
-                                           dir
-                                           (append
-                                            flags
-                                            ;; all of them within reach of claude.ai and the phone
-                                            (unless (member "--remote-control" flags)
-                                              '("--remote-control"))
-                                            (list "--resume" session)
-                                            (when name (list "--name" name)))))))))
+                                    (+claude--background-args
+                                     dir
+                                     (append
+                                      flags
+                                      ;; all of them within reach of claude.ai and the phone
+                                      (unless (member "--remote-control" flags)
+                                        '("--remote-control"))
+                                      (list "--resume" session)
+                                      (when name (list "--name" name))))))))
                   +claude--reopened)
           (user-error (push (format "%s: %s" (or name "?") (error-message-string err))
                             failed)))))
@@ -991,25 +1016,93 @@ argument, pick which to reopen; the rest are forgotten."
 
 (defun +claude/new-session (dir name bufname)
   "Start a Claude session called NAME in DIR, in the background, and show it in a
-vterm buffer called BUFNAME. Interactively, BUFNAME starts out as *vterm*NAME,
-to keep or edit."
+vterm buffer called BUFNAME. Interactively, BUFNAME starts out as
+*vterm*cc*NAME, to keep or edit."
   (interactive
    (let* ((dir (read-directory-name "Directory: " (or (doom-project-root) default-directory)))
           (name (read-string "Session name: "
                              (file-name-nondirectory (directory-file-name dir)))))
-     (list dir name (read-string "Buffer name: " (concat "*vterm*" name)))))
+     (list dir name (read-string "Buffer name: " (+claude--buffer-name nil name)))))
   (let ((buffer (+claude--launch dir bufname
-                                 (list "attach"
-                                       (+claude--start-background
-                                        dir (append +claude-new-session-args
-                                                    (list "--name" name)))))))
+                                 (+claude--background-args
+                                  dir (append +claude-new-session-args
+                                              (list "--name" name))))))
     (+claude--into-workspaces buffer nil)
     (pop-to-buffer-same-window buffer))
   (run-with-timer 15 nil #'+claude--check))
+
+(defun +claude--home (buffer session)
+  "The workspace to show BUFFER in, with its SESSION. Showing a buffer in another
+workspace adds it there as well, so it can belong to several: the one named in
+the buffer's name, the session's or their directories comes first, then the
+current one, then any but the main one."
+  (when-let* ((workspaces (+claude--workspaces-of buffer)))
+    (let ((about (string-join (list (buffer-name buffer)
+                                    (or (plist-get session :name) "")
+                                    (or (plist-get session :cwd) "")
+                                    (buffer-local-value 'default-directory buffer))
+                              "\n"))
+          (others (remove +workspaces-main workspaces))
+          (case-fold-search t))
+      (or (with-syntax-table (standard-syntax-table)
+            (seq-find (lambda (name)
+                        (string-match-p (concat "\\b" (regexp-quote name) "\\b") about))
+                      others))
+          (car (member (+workspace-current-name) workspaces))
+          (car others)
+          (car workspaces)))))
+
+(defun +claude--state (session)
+  (let ((state (plist-get session :state)))
+    (cond ((null session) "session list")
+          ((equal state "blocked") "needs input")
+          ((or (equal state "working") (equal (plist-get session :status) "busy")) "working")
+          (t (or state "idle")))))
+
+(defun +claude/switch-to-session ()
+  "Pick one of the vterm buffers with Claude in them, and show it in its
+workspace. The one used last comes first, and the one shown here last."
+  (interactive)
+  (let* ((sessions (+claude--agents))
+         (processes (+claude--in-vterm-buffers))
+         (by-buffer (+claude--by-buffer sessions processes
+                                        (+claude--viewers sessions processes)))
+         (claudes (cl-loop for (pid . buffer) in processes
+                           when (+claude--argv pid) collect buffer))
+         (buffers (seq-filter (lambda (b) (memq b claudes)) (buffer-list (selected-frame))))
+         (here (window-buffer))
+         (names (mapcar #'buffer-name (if (memq here buffers)
+                                          (append (remq here buffers) (list here))
+                                        buffers))))
+    (unless names (user-error "No vterm buffer has Claude in it"))
+    (let* ((width (apply #'max (mapcar #'string-width names)))
+           (annotate (lambda (name)
+                       (let* ((buffer (get-buffer name))
+                              (session (alist-get buffer by-buffer)))
+                         (format "%s  %-12s  %-12s  %s"
+                                 (make-string (- width (string-width name)) ?\s)
+                                 (+claude--state session)
+                                 (or (+claude--home buffer session) "")
+                                 (or (plist-get session :name) "")))))
+           (table (lambda (string predicate action)
+                    (if (eq action 'metadata)
+                        `(metadata (annotation-function . ,annotate)
+                                   (display-sort-function . identity)
+                                   (cycle-sort-function . identity))
+                      (complete-with-action action names string predicate))))
+           (buffer (get-buffer (completing-read "Claude session: " table nil t
+                                                nil nil (car names))))
+           (home (+claude--home buffer (alist-get buffer by-buffer))))
+      (when (and home (not (equal home (+workspace-current-name))))
+        (+workspace/switch-to home))
+      (if-let* ((window (get-buffer-window buffer)))
+          (select-window window)
+        (switch-to-buffer buffer)))))
 
 (unless +claude--timer
   (setq +claude--timer (run-with-timer 60 60 #'+claude--check)))
 
 (map! :leader
       :desc "New Claude session" "o c" #'+claude/new-session
+      :desc "Switch to Claude session" "o ." #'+claude/switch-to-session
       :desc "Reopen Claude sessions" "o C" #'+claude/restore-sessions)
