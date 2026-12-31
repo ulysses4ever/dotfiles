@@ -146,9 +146,10 @@ class CloudTest(CliCase):
 
     def test_status_of_a_good_backup(self):
         self.set_cloud(last_success=self.ago(1), result="ok", files=115190, bytes=1065 * 10**9,
-                       last_check=self.ago(3))
+                       last_check=self.ago(3), last_sample=self.ago(40))
         self.assertIn("last backup yesterday (2026-12-26 12:00), 115,190 files, 1.06 TB", self.line())
         self.assertIn("names and sizes there checked 3 days ago", self.line())
+        self.assertIn("a sample brought back intact 40 days ago", self.line())
 
     def test_status_of_a_failure(self):
         self.set_cloud(last_success=self.ago(2), files=4, bytes=14, last_attempt=self.ago(0), result="failed",

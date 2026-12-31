@@ -184,6 +184,10 @@ one folder at a time if you do not need everything at once.
    `by-hand` holds single files that were put there once and are not on the
    server; the nightly job leaves them alone.
 
+Once a year the nightly job thaws a few files of every folder, brings them
+back and compares them (`photo-backup status`, line "cloud"), so steps 4 and
+5 are tried out.
+
 A file that was deleted or replaced on the server stays in the bucket for a
 year as an old version. The server's key cannot see those; the AWS console
 can ("Show versions"), and so can rclone with a key of the account's owner

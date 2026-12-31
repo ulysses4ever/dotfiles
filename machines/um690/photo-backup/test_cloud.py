@@ -1,9 +1,11 @@
+import json
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import cloud
 from cloud import CloudConfig, CloudFailed
@@ -132,6 +134,58 @@ class CloudTest(CloudCase):
         (self.tmp / "guide").write_bytes(b"how to restore")
         cloud.put_readable(self.cloud, self.tmp / "guide", "RESTORE.md")
         self.assertEqual((self.bucket / "RESTORE.md").read_bytes(), b"how to restore")
+
+    def test_fetch_brings_back_what_is_asked_for_and_nothing_else(self):
+        self.up()
+        asked = ["archive/a/# two; 'odd'  name .jpg", "archive/ lead.jpg"]
+        cloud.fetch(self.cloud, asked, self.tmp / "back")
+        self.assertEqual(tree(self.tmp / "back"),
+                         {k: (self.source / k[len("archive/"):]).read_bytes() for k in asked})
+
+    def test_thaw_asks_for_the_encrypted_names(self):
+        self.up()
+        asked = []
+
+        def output(c, *args):
+            if args[0] != "backend":
+                return real(c, *args)
+            self.assertEqual(args[:3], ("backend", "restore", f"{self.bucket}/um690-backup"))
+            asked.extend(Path(args[args.index("--files-from-raw") + 1]).read_text().split("\n")[:-1])
+            return b'[{"Status": "OK", "Remote": "x"}]'
+        real = cloud._output
+        with mock.patch.object(cloud, "_output", output):
+            cloud.thaw(self.cloud, ["archive/a/one.jpg", "archive/a/line\u2028sep д.jpg"])
+        self.assertEqual(len(asked), 2)
+        for name in asked:
+            self.assertTrue((self.bucket / "um690-backup" / name).is_file(), name)
+
+    def test_thaw_takes_more_names_than_rclone_converts_at_once(self):
+        names = [f"archive/{i}.jpg" for i in range(25)]
+        asked = []
+
+        def output(c, *args):
+            if args[0] != "backend":
+                return real(c, *args)
+            asked.extend(Path(args[args.index("--files-from-raw") + 1]).read_text().split())
+            return b"[]"
+        real = cloud._output
+        with mock.patch.object(cloud, "_output", output):
+            cloud.thaw(self.cloud, names)
+        self.assertEqual(len(set(asked)), 25)
+
+    def test_a_thaw_under_way_already_is_fine_and_a_refused_one_is_not(self):
+        for status, fine in (("operation error S3: RestoreObject, api error RestoreAlreadyInProgress: x", True),
+                             ("api error AccessDenied: no", False)):
+            with self.subTest(status=status):
+                said = json.dumps([{"Status": "OK", "Remote": "a"}, {"Status": status, "Remote": "b"}])
+                with mock.patch.object(cloud, "_output", lambda c, *args: said.encode()
+                                       if args[0] == "backend" else b"a \t b\n"):
+                    if fine:
+                        cloud.thaw(self.cloud, ["x"])
+                    else:
+                        with self.assertRaises(CloudFailed) as caught:
+                            cloud.thaw(self.cloud, ["x"])
+                        self.assertIn("AccessDenied", str(caught.exception))
 
     def test_no_password_no_upload(self):
         for text in (None, "\n"):

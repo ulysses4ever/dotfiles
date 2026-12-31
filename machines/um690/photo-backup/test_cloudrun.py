@@ -58,7 +58,9 @@ class CloudRunCase(CloudCase):
         def upload(c, source, section, rels, on_done):
             self.sent += [f"{section}/{rel}" for rel in rels]
             real(c, source, section, rels, on_done)
+        self.thawed = []
         for where, name, new in ((cloudrun, "_sleep", self.waits.append),
+                                 (cloud, "thaw", lambda c, names: self.thawed.append(list(names))),
                                  (cloud, "upload", upload)):
             patcher = mock.patch.object(where, name, new)
             patcher.start()
@@ -310,6 +312,7 @@ class TroubleTest(CloudRunCase):
         self.assertEqual(self.sent, ["archive/2022/a.jpg"])
         self.assertEqual(self.in_cloud()["archive/2022/a.jpg"], b"edited meanwhile")
 
+    @mock.patch.object(cloudrun, "_sample", lambda *args: None)  # it would find it too
     def test_the_monthly_check_finds_what_the_cloud_lost_and_the_next_run_mends_it(self):
         self.go()
         victim = max((p for p in (self.bucket / "um690-backup").rglob("*") if p.is_file()
@@ -331,6 +334,118 @@ class TroubleTest(CloudRunCase):
                                           "archive/2022/a.jpg": 6}):
             self.assertIn("archive/2022/a.jpg", self.failing(now=NOW + 31 * DAY))
         self.assertNotIn("archive/2022/a.jpg", self.record())
+
+
+class SampleTest(CloudRunCase):
+    """Once a year some files are thawed, brought back and compared."""
+
+    def setUp(self):
+        super().setUp()
+        self.fetched = []
+        real = cloud.fetch
+
+        def fetch(c, names, target):
+            self.fetched.append(sorted(names))
+            real(c, names, target)
+        patcher = mock.patch.object(cloud, "fetch", fetch)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_good_run_asks_for_files_of_every_section(self):
+        self.go()
+        [asked] = self.thawed
+        self.assertEqual({k.split("/")[0] for k in asked}, {"archive", "immich"})
+        self.assertEqual(sorted(self.state()["sample"]["files"]), sorted(asked))
+        self.assertEqual(self.fetched, [])
+
+    def test_two_days_later_they_are_compared_and_then_not_for_a_year(self):
+        self.go()
+        self.go(now=NOW + DAY)
+        self.assertEqual(self.fetched, [])  # a thaw takes up to two days
+        self.go(now=NOW + 3 * DAY)
+        self.assertEqual(self.fetched, [sorted(self.thawed[0])])
+        self.assertEqual(self.state()["last_sample"], (NOW + 3 * DAY).isoformat())
+        self.assertNotIn("sample", self.state())
+        self.go(now=NOW + 300 * DAY)
+        self.assertEqual((len(self.thawed), len(self.fetched)), (1, 1))
+        self.go(now=NOW + 369 * DAY)
+        self.assertEqual(len(self.thawed), 2)
+
+    def test_still_frozen_is_no_failure_for_a_week(self):
+        self.go()
+
+        def frozen(*args):
+            raise cloud.CloudFailed("Object in DEEP_ARCHIVE, restore first")
+        with mock.patch.object(cloud, "fetch", frozen):
+            self.go(now=NOW + 3 * DAY)
+            self.assertIn("sample", self.state())
+            reason = self.failing(now=NOW + 8 * DAY)
+        self.assertIn("could not be brought back", reason)
+        self.assertIn("restore first", reason)
+        self.assertNotIn("last_sample", self.state())
+
+    def test_a_file_that_comes_back_different_is_told(self):
+        self.go()
+        real = cloud.fetch
+
+        def fetch(c, names, target):
+            real(c, names, target)
+            write(target / "archive" / "2022" / "a.jpg", b"PHOTO A")
+        with mock.patch.object(cloud, "fetch", fetch):
+            reason = self.failing(now=NOW + 3 * DAY)
+        self.assertIn("came back different: archive/2022/a.jpg", reason)
+        self.assertNotIn("last_sample", self.state())
+        self.go(now=NOW + 4 * DAY)
+        self.assertEqual(len(self.thawed), 2)  # it asks again
+
+    def test_a_file_that_does_not_come_back_is_told(self):
+        self.go()
+        real = cloud.fetch
+
+        def fetch(c, names, target):
+            real(c, [n for n in names if n != "archive/2022/a.jpg"], target)
+        with mock.patch.object(cloud, "fetch", fetch):
+            self.assertIn("archive/2022/a.jpg", self.failing(now=NOW + 3 * DAY))
+
+    def test_files_edited_or_deleted_since_are_not_compared(self):
+        self.go()
+        write(self.archive / "2022" / "a.jpg", b"edited")
+        (self.archive / "2022" / "b.jpg").unlink()
+        self.go(now=NOW + 3 * DAY)
+        self.assertEqual(self.fetched, [[k for k in sorted(self.ALL) if not k.startswith("archive/")]])
+        self.assertIn("last_sample", self.state())
+
+    def test_nothing_stays_behind_on_the_server(self):
+        self.go()
+        before = set(self.cfg.state_dir.iterdir())
+        self.go(now=NOW + 3 * DAY)
+        self.assertEqual(set(self.cfg.state_dir.iterdir()), before)
+
+    def test_the_sample_stays_small(self):
+        for i in range(20):
+            write(self.archive / "many" / f"{i}.jpg", b"%d" % i)
+        write(self.archive / "film.mp4", b"x" * 5000)
+        with mock.patch.object(cloudrun, "SAMPLE_BYTES", 1000):
+            self.go()
+        self.assertLessEqual(sum(k.startswith("archive/") for k in self.thawed[0]), cloudrun.SAMPLE_FILES)
+        self.assertNotIn("archive/film.mp4", self.thawed[0])
+
+    def test_no_thaw_without_a_cold_class(self):
+        self.cfg = dataclasses.replace(self.cfg, cloud=dataclasses.replace(self.cloud, storage_class=None))
+        self.go()
+        self.assertEqual(self.thawed, [])
+        self.go(now=NOW + DAY)
+        self.assertIn("last_sample", self.state())  # nothing to wait for
+
+    def test_a_refused_thaw_is_told(self):
+        def refused(*args):
+            raise cloud.CloudFailed("api error AccessDenied")
+        with mock.patch.object(cloud, "thaw", refused):
+            reason = self.failing()
+        self.assertIn("AccessDenied", reason)
+        self.assertIn("The rest is up", reason)  # the backup itself is done
+        self.assertIsNotNone(cloud.get(self.cloud, "manifest.tsv.gz"))
+        self.assertEqual(self.state()["last_check"], NOW.isoformat())
 
 
 class SharingTest(CloudRunCase):

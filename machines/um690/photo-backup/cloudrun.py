@@ -12,6 +12,7 @@ from __future__ import annotations
 import gzip
 import logging
 import os
+import random
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -23,7 +24,7 @@ import cloud
 import mirror
 import vault
 from cloud import CloudFailed
-from manifest import BadName, Entry, Manifest, ManifestDamaged
+from manifest import BadName, Entry, Manifest, ManifestDamaged, sha256_file
 from run import (CLOUD, FRESH, GUIDE, MANIFEST, Config, Notify, Report, RunFailed, _flock,
                  _prepare, _source_of, human_size, load_state, lock, notifier, plural, save_state,
                  some)
@@ -36,6 +37,12 @@ RECORD_THERE = "manifest.tsv.gz"  # the record's copy in the cloud, readable wit
 WAITS = (60, 600, 1800)           # seconds before trying again what did not go up
 TICK = 60                         # seconds between notes of how far the upload is
 CHECK_DAYS = 30
+# Once a year a few files of every section are thawed, brought back and compared.
+SAMPLE_DAYS = 365
+SAMPLE_FILES = 3           # of each section
+SAMPLE_BYTES = 10**9       # of all together
+THAW_DAYS = 2              # what the cheapest thaw takes
+SAMPLE_PATIENCE_DAYS = 7   # after this, a sample that cannot be had is a failure
 _sleep = time.sleep
 
 
@@ -251,6 +258,76 @@ def _check(cfg: Config, record: _Record) -> str | None:
             "The next run uploads them again")
 
 
+def _pick(record: _Record, names: list[str]) -> list[str]:
+    picked: list[str] = []
+    room = SAMPLE_BYTES
+    for name in names:
+        keys = [k for k in record.entries if k.startswith(name + "/")]
+        random.shuffle(keys)
+        taken = 0
+        for key in keys:
+            if taken < SAMPLE_FILES and record.entries[key].size <= room:
+                picked.append(key)
+                room -= record.entries[key].size
+                taken += 1
+    return picked
+
+
+def _sample(cfg: Config, record: _Record, names: list[str], now: datetime, state: dict) -> str | None:
+    """Take the yearly sample one step further: ask for it, or compare it. What is wrong, or None.
+
+    STATE says where it is: "sample" while one is under way, then "last_sample".
+    """
+    def days_since(when: str) -> float:
+        return (now - datetime.fromisoformat(when)) / timedelta(days=1)
+
+    asked = state.get("sample")
+    if not asked:
+        last = state.get("last_sample")
+        if last and days_since(last) < SAMPLE_DAYS:
+            return None
+        keys = _pick(record, names)
+        if not keys:
+            return None
+        if cfg.cloud.storage_class:
+            try:
+                cloud.thaw(cfg.cloud, keys)
+            except CloudFailed as e:
+                return f"no sample could be asked for: {e}"
+        log.info("asked for %s to be thawed, to compare", plural(len(keys), "file"))
+        state["sample"] = {"asked": now.isoformat(),
+                           "files": {k: record.entries[k].sha256 for k in keys}}
+        return None
+    if cfg.cloud.storage_class and days_since(asked["asked"]) < THAW_DAYS:
+        return None
+    # Those that were edited or deleted since are other files by now.
+    keys = [k for k, sha in asked["files"].items()
+            if k in record.entries and record.entries[k].sha256 == sha]
+    bad = []
+    if keys:
+        with tempfile.TemporaryDirectory(prefix="sample-", dir=cfg.state_dir) as folder:
+            try:
+                cloud.fetch(cfg.cloud, keys, Path(folder))
+            except CloudFailed as e:
+                if days_since(asked["asked"]) < SAMPLE_PATIENCE_DAYS:
+                    log.info("the sample is not to be had yet: %s", e)
+                    return None
+                del state["sample"]
+                return f"a sample of {plural(len(keys), 'file')} could not be brought back: {e}"
+            for key in keys:
+                path = Path(folder) / key
+                if not path.is_file() or sha256_file(path) != asked["files"][key]:
+                    bad.append(key)
+    del state["sample"]
+    if bad:
+        return (f"{len(bad)} of {plural(len(keys), 'sampled file')} did not come back from the "
+                f"cloud or came back different: {some(bad)}")
+    if keys:
+        log.info("%s brought back from the cloud, all intact", plural(len(keys), "file"))
+        state["last_sample"] = now.isoformat()
+    return None
+
+
 def _run(cfg: Config, force: Collection[str], now: datetime, state: dict) -> CloudReport:
     report = CloudReport()
     manifest, sources, prepared, stays = _look(cfg, report)
@@ -295,6 +372,9 @@ def _run(cfg: Config, force: Collection[str], now: datetime, state: dict) -> Clo
             report.checked = problem is None
             if problem:
                 report.problems.append(problem)
+        problem = _sample(cfg, record, names, now, state)
+        if problem:
+            report.problems.append(problem)
         if report.uploaded or report.removed or report.checked:
             _publish(cfg, record)
         report.files = len(record.entries)

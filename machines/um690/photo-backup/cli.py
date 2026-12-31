@@ -56,7 +56,9 @@ def _cloud_status(cfg: Config, now: datetime, width: int) -> None:
     elif state.get("result") == "failed":
         lines.append(f"last try {_ago(state['last_attempt'], now)} FAILED: {state.get('message', '')}")
     elif state.get("last_check"):
-        lines.append(f"names and sizes there checked {_ago(state['last_check'], now)}")
+        lines.append(f"names and sizes there checked {_ago(state['last_check'], now)}"
+                     + (f"; a sample brought back intact {_ago(state['last_sample'], now)}"
+                        if state.get("last_sample") else ""))
     for line in lines:
         print(f"{'':<{width}}{line}")
 

@@ -3,7 +3,7 @@
 rclone's "crypt" encrypts contents and names with nothing but the password, so
 the bucket, the password and rclone are enough to get everything back. Files
 in the bucket's cold class cannot be read without paying and waiting for a
-thaw; nothing here reads them.
+thaw; only `thaw` and then `fetch` do that, for a small sample.
 """
 
 from __future__ import annotations
@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator, Mapping, Sequence
 
 FOLDER = "um690-backup"  # in the bucket; all that is encrypted lies in it
+NAMES_AT_ONCE = 10       # as many as rclone's cryptdecode takes
+THAWED_FOR = 7           # days a thawed file can be read
 TRANSFERS = 8
 NOTHING_THERE = (3, 4)   # rclone's exit codes for a folder and a file that do not exist
 
@@ -172,3 +174,30 @@ def get(c: CloudConfig, name: str) -> bytes | None:
     if name not in there.decode("utf-8", "replace").split("\n"):
         return None
     return _output(c, "cat", f"CLOUD:{name}")
+
+
+def thaw(c: CloudConfig, names: Sequence[str]) -> None:
+    """Ask for files of the cold class to be made readable; it takes up to two days."""
+    listed = b"".join(
+        _output(c, "cryptdecode", "--reverse", "CLOUD:", *names[i:i + NAMES_AT_ONCE]) or b""
+        for i in range(0, len(names), NAMES_AT_ONCE))
+    # Each line: the name, a tab, the encrypted name, which has neither tab nor space.
+    encrypted = [line.rpartition("\t")[2].strip()
+                 for line in listed.decode("utf-8", "replace").split("\n") if "\t" in line]
+    if len(encrypted) != len(names):
+        raise CloudFailed(f"rclone gave {len(encrypted)} encrypted names for {len(names)} files")
+    with _names(encrypted) as f:
+        said = _output(c, "backend", "restore", f"{c.bucket}/{FOLDER}", "--files-from-raw", f.name,
+                       "-o", "priority=Bulk", "-o", f"lifetime={THAWED_FOR}") or b"[]"
+    refused = [item["Status"] for item in json.loads(said)
+               if item["Status"] != "OK" and "RestoreAlreadyInProgress" not in item["Status"]]
+    if refused:
+        raise CloudFailed(f"the thaw of {len(refused)} files was refused: {refused[0]}")
+
+
+def fetch(c: CloudConfig, names: Sequence[str], target: Path) -> None:
+    """Download and decrypt files, by their names in the cloud, into TARGET."""
+    with _names(names) as f:
+        for _ in _follow(c, ["copy", "CLOUD:", str(target), "--files-from-raw", f.name,
+                             "--no-traverse", "--retries", "1"]):
+            pass
