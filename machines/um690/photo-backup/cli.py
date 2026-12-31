@@ -18,7 +18,7 @@ from dbdump import dumps_in
 from drive import NtfsDrive
 from manifest import BadName, Manifest
 from restoretest import dump_time, restore_test
-from run import (REMINDER_DAYS, Config, RunFailed, RunSkipped, human_size, load_state, lock,
+from run import (CLOUD, CLOUD_REMINDER_DAYS, REMINDER_DAYS, Config, RunFailed, RunSkipped, human_size, load_state, lock,
                  notifier, plural, run, some, stale_drives, title, write_public)
 
 DEFAULT_CONFIG = "/etc/photo-backup.json"
@@ -43,6 +43,24 @@ def _ago(then: str, now: datetime) -> str:
     return f"{age} ({when:%Y-%m-%d %H:%M})"
 
 
+def _cloud_status(cfg: Config, now: datetime, width: int) -> None:
+    state = load_state(cfg, CLOUD)
+    print(f"{CLOUD:<{width}}" + (
+        f"last backup {_ago(state['last_success'], now)}, {plural(state['files'], 'file')}, "
+        f"{human_size(state['bytes'])}" if state.get("last_success") else "never backed up"))
+    lines = []
+    if progress := state.get("progress"):
+        when = datetime.fromisoformat(progress["when"])
+        lines.append(f"uploading: {human_size(progress['done'])} of {human_size(progress['total'])} "
+                     f"up ({when:%Y-%m-%d %H:%M})")
+    elif state.get("result") == "failed":
+        lines.append(f"last try {_ago(state['last_attempt'], now)} FAILED: {state.get('message', '')}")
+    elif state.get("last_check"):
+        lines.append(f"names and sizes there checked {_ago(state['last_check'], now)}")
+    for line in lines:
+        print(f"{'':<{width}}{line}")
+
+
 def cmd_status(cfg: Config, now: datetime) -> int:
     width = max(len(name) for name in [*cfg.drives, "database"]) + 2
     for name in cfg.drives:
@@ -58,6 +76,8 @@ def cmd_status(cfg: Config, now: datetime) -> int:
                   f"{state.get('message', '')}")
         elif state.get("last_full_verify"):
             print(f"{'':<{width}}every file read back {_ago(state['last_full_verify'], now)}")
+    if cfg.cloud:
+        _cloud_status(cfg, now, width)
     try:
         check = json.loads((cfg.state_dir / "server-check.json").read_text())
         result = "all match" if not check["rotted"] else \
@@ -102,6 +122,18 @@ def cmd_reminder(cfg: Config, now: datetime) -> int:
         send_alert(cfg.alert, RESTORE_FAILED)
     if _saved(cfg, "server-check.json").get("rotted"):
         send_alert(cfg.alert, SERVER_DAMAGED)
+    cloud_is_late = False
+    if cfg.cloud:
+        state = load_state(cfg, CLOUD)
+        if state.get("result") == "failed":
+            send_alert(cfg.alert, "Cloud: backup FAILED")
+        since = state.get("last_success") or state.get("first_attempt")
+        if since and (now - datetime.fromisoformat(since)).days > CLOUD_REMINDER_DAYS:
+            cloud_is_late = True
+            heading = f"Cloud: no backup for over {CLOUD_REMINDER_DAYS} days"
+            print(heading)
+            notify(heading, "See: photo-backup status", False)
+            send_alert(cfg.alert, heading)
     stale = stale_drives(cfg, now)
     for name, days in stale.items():
         heading = f"{title(name)}: " + ("never backed up" if days is None
@@ -110,7 +142,7 @@ def cmd_reminder(cfg: Config, now: datetime) -> int:
         notify(heading, "Plug it in; the backup starts by itself.", False)
         send_alert(cfg.alert, f"{title(name)}: " + (
             "never backed up" if days is None else f"no backup for over {REMINDER_DAYS} days"))
-    return 1 if stale else 0
+    return 1 if stale or cloud_is_late else 0
 
 
 def cmd_verify_server(cfg: Config, now: datetime) -> int:
@@ -201,16 +233,34 @@ def cmd_nightly(cfg: Config, now: datetime) -> int:
     return 0
 
 
-def cmd_run(cfg: Config, name: str, force: list[str], now: datetime | None) -> int:
-    if name not in cfg.drives:
-        print(f"no drive named {name}; there are: {', '.join(cfg.drives)}", file=sys.stderr)
-        return 2
-
+def _stop_cleanly() -> None:
     def stop(signum, frame):
         raise SystemExit(f"signal {signum}")
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGHUP, stop)
+
+
+def cmd_cloud(cfg: Config, force: list[str], now: datetime | None) -> int:
+    if cfg.cloud is None:
+        print("the configuration has no cloud", file=sys.stderr)
+        return 2
+    import cloudrun
+    _stop_cleanly()
+    try:
+        report = cloudrun.cloud_run(cfg, force=force, now=now)
+    except RunFailed as e:
+        print(f"FAILED: {e}", file=sys.stderr)
+        return 1
+    print(report.message)
+    return 0
+
+
+def cmd_run(cfg: Config, name: str, force: list[str], now: datetime | None) -> int:
+    if name not in cfg.drives:
+        print(f"no drive named {name}; there are: {', '.join(cfg.drives)}", file=sys.stderr)
+        return 2
+    _stop_cleanly()
     try:
         report = run(cfg, drive_for(cfg, name), force=force, now=now)
     except RunSkipped as e:
@@ -231,6 +281,9 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     p_run.add_argument("name")
     p_run.add_argument("--force", action="append", default=[], metavar="SECTION",
                        help="let this section change by more than the limit (may be repeated)")
+    p_cloud = sub.add_parser("cloud", help="back up to the cloud now")
+    p_cloud.add_argument("--force", action="append", default=[], metavar="SECTION",
+                         help="let this section change by more than the limit (may be repeated)")
     sub.add_parser("status", help="when each drive was last backed up")
     sub.add_parser("reminder", help="say which drives have had no backup for too long")
     sub.add_parser("verify-server", help="read every file on the server against its checksum")
@@ -249,6 +302,8 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     cfg = Config.from_json(Path(args.config))
     if args.command == "run":
         return cmd_run(cfg, args.name, args.force, now)  # the run takes the time itself
+    if args.command == "cloud":
+        return cmd_cloud(cfg, args.force, now)
     if args.command == "alert":
         return cmd_alert(cfg, args.heading)
     now = now or datetime.now()

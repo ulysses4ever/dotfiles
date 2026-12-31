@@ -117,6 +117,78 @@ class AlertCommandTest(CliCase):
         self.assertEqual(self.alerts, ["a disk reports trouble"])
 
 
+class CloudTest(CliCase):
+    def setUp(self):
+        super().setUp()
+        raw = json.loads(self.config.read_text())
+        raw["cloud"] = {"bucket": "s3:b", "password_file": str(self.tmp / "pw")}
+        self.config.write_text(json.dumps(raw))
+        self.set_state("portable", 1)
+        self.set_state("plus", 1)
+
+    def set_cloud(self, **state):
+        (self.state / "cloud.json").write_text(json.dumps({"last_success": None, **state}))
+
+    def ago(self, days):
+        return (NOW - timedelta(days=days)).isoformat()
+
+    def line(self):
+        out = self.call("status")[1]
+        return out[out.index("cloud"):]
+
+    def test_status_before_the_first_backup(self):
+        self.assertIn("never backed up", self.line())
+
+    def test_status_while_the_first_backup_goes_up(self):
+        self.set_cloud(progress={"when": "2026-12-27T11:58:00", "done": 312 * 10**9, "total": 1065 * 10**9})
+        self.assertIn("never backed up", self.line())
+        self.assertIn("uploading: 312.0 GB of 1.06 TB up (2026-12-27 11:58)", self.line())
+
+    def test_status_of_a_good_backup(self):
+        self.set_cloud(last_success=self.ago(1), result="ok", files=115190, bytes=1065 * 10**9,
+                       last_check=self.ago(3))
+        self.assertIn("last backup yesterday (2026-12-26 12:00), 115,190 files, 1.06 TB", self.line())
+        self.assertIn("names and sizes there checked 3 days ago", self.line())
+
+    def test_status_of_a_failure(self):
+        self.set_cloud(last_success=self.ago(2), files=4, bytes=14, last_attempt=self.ago(0), result="failed",
+                       message="no route")
+        self.assertIn("last try today (2026-12-27 12:00) FAILED: no route", self.line())
+
+    def test_status_says_nothing_of_a_cloud_that_is_not_configured(self):
+        raw = json.loads(self.config.read_text())
+        del raw["cloud"]
+        self.config.write_text(json.dumps(raw))
+        self.assertNotIn("cloud", self.call("status")[1])
+
+    def test_a_failure_that_still_stands_is_sent_again(self):
+        self.set_cloud(last_success=self.ago(1), result="failed", message="no route")
+        self.assertEqual(self.call("reminder")[0], 0)
+        self.assertEqual(self.alerts, ["Cloud: backup FAILED"])
+
+    def test_reminder_after_a_week_without_a_backup(self):
+        for state, told in (({"last_success": self.ago(6)}, False), ({"last_success": self.ago(8)}, True),
+                            ({"first_attempt": self.ago(6)}, False), ({"first_attempt": self.ago(8)}, True)):
+            with self.subTest(**state):
+                self.alerts.clear()
+                self.set_cloud(**state)
+                self.assertEqual(self.call("reminder")[0], 1 if told else 0)
+                self.assertEqual(self.alerts, ["Cloud: no backup for over 7 days"] if told else [])
+
+    def test_the_command_runs_it(self):
+        with mock.patch("cloudrun.cloud_run") as go:
+            go.return_value.message = "3 files uploaded."
+            code, out = self.call("cloud", "--force", "archive", "--force", "x")
+        self.assertEqual((code, out), (0, "3 files uploaded.\n"))
+        self.assertEqual(go.call_args.kwargs["force"], ["archive", "x"])
+
+    def test_a_failed_run_is_a_failed_unit(self):
+        with mock.patch("cloudrun.cloud_run", side_effect=run.RunFailed("no route")), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.call("cloud")[0], 1)
+        self.assertIn("FAILED: no route", err.getvalue())
+
+
 class VerifyServerTest(CliCase):
     def prepare(self):
         m = Manifest()

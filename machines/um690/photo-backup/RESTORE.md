@@ -132,8 +132,62 @@ with the drive's checksums. It counts the other person's photos apart.
 ## 4. The house is gone
 
 The drives that were not in the house, one of each pair, are the copy. Do
-part 3 on a new machine. The dotfiles are on GitHub. A cloud copy is planned
-and does not exist yet.
+part 3 on a new machine. The dotfiles are on GitHub.
+
+If there is no drive left either, everything, both people's, is in Amazon S3.
+You need two things: the login to Artem's AWS account, and the password from
+part 5, which is also the password of the cloud copy. Without the password
+nobody can read it, Amazon included.
+
+The files are in the coldest class (Glacier Deep Archive). They must be thawed
+first, which takes up to two days, and then downloaded. For all of it, about
+1.1 TB, that costs about $3 for the thaw and about $90 for the download; take
+one folder at a time if you do not need everything at once.
+
+1. In the [AWS console](https://console.aws.amazon.com), open S3 for the name
+   of the bucket (`backup-` and 12 characters), then IAM, the user
+   `um690-backup`, Security credentials, and make an access key. The old one
+   went with the server.
+2. Install [rclone](https://rclone.org) (Linux, macOS, Windows) and tell it
+   about the bucket and the password:
+
+       rclone config create amazon s3 provider=AWS region=us-east-1 access_key_id=<ID> secret_access_key=<KEY>
+       rclone config create cloud crypt remote=amazon:<BUCKET>/um690-backup password='<PASSWORD>' --obscure
+
+3. Look around. Names, sizes and the list of checksums need no thaw:
+
+       rclone lsf cloud:                                   # archive, julia-archive, immich, dropbox, ...
+       rclone lsf -R cloud:immich/library/julia/2026
+       rclone cat cloud:manifest.tsv.gz | gzip -dc > manifest.tsv     # name, size, date, SHA-256
+
+4. Ask for the thaw, here for 14 days, of everything:
+
+       rclone backend restore amazon:<BUCKET>/um690-backup -o priority=Bulk -o lifetime=14
+
+   or of one folder, by its encrypted name, which the first command prints:
+
+       rclone cryptdecode --reverse cloud: immich/db/nightly
+       rclone backend restore amazon:<BUCKET>/um690-backup/<ENCRYPTED NAME> -o priority=Bulk -o lifetime=14
+
+   `-o priority=Standard` takes 12 hours instead of 48 and costs eight times
+   as much. This prints how many files are still on their way:
+
+       rclone backend restore-status amazon:<BUCKET>/um690-backup | grep -c '"IsRestoreInProgress": true'
+
+5. Download. rclone decrypts on the way; start it again if it is cut off:
+
+       rclone copy cloud:immich/library restored/immich/library --progress
+
+   The result has the same folders as `um690-backup/` on the drives, so go on
+   with part 3 from there. The cloud has Immich's nightly database dumps
+   (`immich/db/nightly`) and not the ones the drives' runs make.
+   `by-hand` holds single files that were put there once and are not on the
+   server; the nightly job leaves them alone.
+
+A file that was deleted or replaced on the server stays in the bucket for a
+year as an old version. The server's key cannot see those; the AWS console
+can ("Show versions"), and so can rclone with a key of the account's owner
+and `--s3-versions`.
 
 ## 5. Dropbox
 
@@ -141,7 +195,7 @@ and does not exist yet.
 program, for Linux, macOS and Windows, opens it. It needs the password that
 is in `/etc/photo-backup/dropbox-password` on the server and in Artem's
 password manager. The password is not on the drive, and without it nobody can
-open this folder.
+open this folder. The cloud copy (part 4) has the same password.
 
     restic -r um690-backup/dropbox --no-lock snapshots             # which days there are, 90 back
     restic -r um690-backup/dropbox --no-lock ls latest             # what is in it

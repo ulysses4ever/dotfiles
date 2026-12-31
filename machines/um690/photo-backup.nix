@@ -26,8 +26,19 @@
 # /etc/photo-backup/dropbox-password, made by hand, and nowhere on the drives:
 # without a copy of it somewhere else, a dead server takes that part along.
 #
-#   photo-backup status          when each drive was last backed up
+# A copy of everything, both people's, is in Amazon S3 as well, in its coldest
+# class, Glacier Deep Archive (2026-12-31): cheap to keep, slow and dear to get
+# back, for the day the server and the drives are gone. photo-backup-cloud
+# uploads what is new every night. All of it is encrypted here first (rclone's
+# crypt, names too) with the same password as the Dropbox copy. What is
+# replaced or deleted stays in the bucket for a year, and the key on this
+# server can neither erase it sooner nor see any other bucket. The bucket, the
+# key and a cost alert were made by hand; the key is in
+# /etc/photo-backup/aws-credentials.
+#
+#   photo-backup status          when each drive was last backed up, and the cloud
 #   sudo photo-backup run NAME   back up now (it also starts by itself)
+#   sudo photo-backup cloud      upload to the cloud now (it also starts by itself)
 #   sudo photo-backup restore-test
 #                                load the newest database dumps into a throwaway
 #                                PostgreSQL and decrypt all of the Dropbox copy
@@ -93,6 +104,22 @@ let
       }
     ];
     inherit drives;
+    # Takes every section, whoever's drives take it.
+    cloud = {
+      bucket = "s3:backup-8ef5b76a4e7e";
+      storage_class = "DEEP_ARCHIVE";
+      password_file = "/etc/photo-backup/dropbox-password";
+      # The line takes about 28 MB/s up; by day leave most of it to people.
+      bandwidth = "08:00,12M 23:30,off";
+      env = {
+        AWS_SHARED_CREDENTIALS_FILE = "/etc/photo-backup/aws-credentials";
+        RCLONE_CONFIG_S3_TYPE = "s3";
+        RCLONE_CONFIG_S3_PROVIDER = "AWS";
+        RCLONE_CONFIG_S3_ENV_AUTH = "true";
+        RCLONE_CONFIG_S3_REGION = "us-east-1";
+        RCLONE_CONFIG_S3_NO_CHECK_BUCKET = "true"; # the key may not look at or make buckets
+      };
+    };
     state_dir = "/var/lib/photo-backup";
     mount_root = "/run/photo-backup";
     notify_user = "artem";
@@ -129,10 +156,11 @@ let
       root = ./photo-backup;
       fileset = lib.fileset.fileFilter (f: f.hasExt "py") ./photo-backup;
     };
-    nativeBuildInputs = [ pkgs.python3 pkgs.rsync pkgs.gzip pkgs.coreutils pkgs.restic postgres ];
-    # Tests that start a PostgreSQL or restic; they may not be skipped.
+    nativeBuildInputs = [ pkgs.python3 pkgs.rsync pkgs.gzip pkgs.coreutils pkgs.restic pkgs.rclone postgres ];
+    # Tests that start a PostgreSQL, restic or rclone; they may not be skipped.
     PHOTO_BACKUP_NEED_POSTGRES = "1";
     PHOTO_BACKUP_NEED_RESTIC = "1";
+    PHOTO_BACKUP_NEED_RCLONE = "1";
     PYTHONDONTWRITEBYTECODE = "1";
   } ''
     cp $src/*.py .
@@ -156,7 +184,7 @@ let
     name = "photo-backup";
     runtimeInputs = [
       pkgs.python3 pkgs.rsync pkgs.ntfs3g pkgs.util-linux pkgs.gzip pkgs.coreutils
-      pkgs.libnotify pkgs.systemd pkgs.smartmontools pkgs.restic pkgs.gh postgres
+      pkgs.libnotify pkgs.systemd pkgs.smartmontools pkgs.restic pkgs.rclone pkgs.gh postgres
     ];
     text = ''
       export PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1
@@ -179,8 +207,9 @@ let
   };
 in
 {
-  # For RESTORE.md: ntfs-3g mounts a drive by hand, restic opens the Dropbox copy.
-  environment.systemPackages = [ photoBackup pkgs.ntfs3g pkgs.restic ];
+  # For RESTORE.md: ntfs-3g mounts a drive by hand, restic opens the Dropbox copy,
+  # rclone the cloud's.
+  environment.systemPackages = [ photoBackup pkgs.ntfs3g pkgs.restic pkgs.rclone ];
 
   # A drive's arrival, and nothing else, starts its run: with SYSTEMD_WANTS on
   # "change" events too, opening the drive in a file manager started one. A
@@ -220,8 +249,28 @@ in
     timerConfig.OnCalendar = "03:30";
   };
 
-  # Fails, with a notice, while a drive has had no backup for 90 days. Also sends
-  # out failures that still stand, in case GitHub was out of reach at the time.
+  # The first upload takes a day or more; a run that was stopped goes on where
+  # it was, and after a restart of the server that is a quarter of an hour later.
+  systemd.services.photo-backup-cloud = lib.recursiveUpdate
+    (job {
+      description = "Photo backup to the cloud";
+      command = "cloud";
+      extra.TimeoutStopSec = "2min";
+    })
+    {
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
+      restartIfChanged = false;
+      stopIfChanged = false;
+    };
+  systemd.timers.photo-backup-cloud = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = { OnCalendar = "04:15"; OnBootSec = "15min"; };
+  };
+
+  # Fails, with a notice, while a drive has had no backup for 90 days or the
+  # cloud none for a week. Also sends out failures that still stand, in case
+  # GitHub was out of reach at the time.
   systemd.services.photo-backup-reminder = {
     description = "Remind about a backup drive that has not been plugged in";
     wants = [ "network-online.target" ];

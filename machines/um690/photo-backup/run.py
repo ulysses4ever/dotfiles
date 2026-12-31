@@ -18,6 +18,7 @@ from typing import Callable, Collection, Iterator, Mapping, Sequence
 import manifest as manifest_module
 import vault
 from alert import AlertConfig, send_alert
+from cloud import CloudConfig
 from dbdump import DbConfig, DumpFailed, make_dump
 from drive import Drive, DriveError, DriveInUse
 from manifest import BadName, Manifest, ManifestDamaged, dangling_links, walk
@@ -38,10 +39,12 @@ LAST_BACKUP = "last-backup.txt"
 ADOPTED = "adopted.tsv"
 GUIDE = "HOW-TO-RESTORE.md"
 FRESH = "immich/db/fresh"
+CLOUD = "cloud"  # stands where a drive's name does, in the state and in the locks
 RESERVED = (SUMS, MANIFEST, LAST_BACKUP, ADOPTED, GUIDE)
 
 FULL_REREAD_DAYS = 90
 REMINDER_DAYS = 90
+CLOUD_REMINDER_DAYS = 7  # it needs no hands, so a week without it means something is wrong
 SPACE_MARGIN = 1 << 30
 MTIME_SLACK_NS = 1_000  # NTFS keeps times to 100 ns
 STALE_LIMIT = 100       # more copies than this with other dates: something is wrong, stop
@@ -84,8 +87,11 @@ class Config:
     guide: Path | None = None        # how to restore, for whoever holds the drive: copied onto it
     vaults: tuple[Vault, ...] = ()   # folders that go onto the drives encrypted
     alert: AlertConfig | None = None  # failures also become an issue there, and so an email
+    cloud: CloudConfig | None = None  # takes every section, whoever's drives take it
 
     def __post_init__(self):
+        if CLOUD in self.drives:
+            raise ValueError(f"a drive may not be called {CLOUD!r}")
         names = ([s.name for s in self.sections] + ([FRESH] if self.db else [])
                  + [v.name for v in self.vaults])
         for name in names:
@@ -139,6 +145,8 @@ class Config:
 
     def skipped(self, drive: str, s: Section) -> tuple[str, ...]:
         """The names at the top of S's folder that DRIVE leaves to other drives."""
+        if drive == CLOUD:
+            return ()
         return tuple(sorted(part for part, drives in s.only_on.items() if drive not in drives))
 
     @classmethod
@@ -161,6 +169,7 @@ class Config:
                 only_on={part: tuple(d) for part, d in (s.get("only_on") or {}).items()}))
         db = raw.get("db")
         rt = raw.get("restore_test")
+        up = raw.get("cloud")
         return cls(
             sections=tuple(sections),
             drives=dict(raw["drives"]),
@@ -183,6 +192,10 @@ class Config:
                 for v in raw.get("encrypted", ())),
             alert=AlertConfig(raw["alert_repo"], raw.get("notify_user"))
             if raw.get("alert_repo") else None,
+            cloud=up and CloudConfig(
+                bucket=up["bucket"], password_file=Path(up["password_file"]),
+                env=dict(up.get("env", {})), storage_class=up.get("storage_class"),
+                bandwidth=up.get("bandwidth")),
             restore=rt and RestoreConfig(
                 as_user=rt.get("as_user"), role=rt["role"], live_db=rt.get("live_db"),
                 tables=tuple(rt["tables"]), preload=rt.get("preload", ""),
