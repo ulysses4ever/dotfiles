@@ -14,6 +14,8 @@
 # handed the photo in the message and has no tools at all, and hledger-web
 # checks each field of the answer, whichever reader gave it. The photo is only
 # ever in memory, never in a file: both readers get it on their standard input.
+# So is a PDF: Claude gets it as it is, and the rules its first page, which
+# poppler makes into a photo.
 #
 # The socket is for the group finance-web, like hledger-web's own.
 # `journalctl -u 'receipt-reader@*'` has a line for each reading: which reader
@@ -43,7 +45,7 @@ in
 
   systemd.services."receipt-reader@" = {
     description = "Read a receipt photo with Claude and with local rules";
-    path = [ pkgsUnstable.claude-code tesseract ];
+    path = [ pkgsUnstable.claude-code tesseract pkgs.poppler-utils ];
     # A failed reading is told to the person at the form; it should not stay
     # in `systemctl --failed` as well.
     unitConfig.CollectMode = "inactive-or-failed";
@@ -64,8 +66,9 @@ in
       StandardOutput = "socket";
       StandardError = "journal";
       # The script stops Claude 25 s after the start, also when it only hears
-      # Claude out, and the rules after 6 s; this is for a caller that never
-      # finishes its request, which would keep one of the four places.
+      # Claude out, and the rules after 6 s, or 16 s with a PDF to render; this
+      # is for a caller that never finishes its request, which would keep one of
+      # the four places.
       RuntimeMaxSec = 35;
       TimeoutStopSec = 5;
       NoNewPrivileges = true;

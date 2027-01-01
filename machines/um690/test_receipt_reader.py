@@ -202,8 +202,8 @@ class ReaderTest(ReaderCase):
         self.assertFalse((self.tmp / "args").exists())
 
 
-class BothReadersTest(ReaderCase):
-    """Claude and the rules program, started together."""
+class RulesCase(ReaderCase):
+    """With a fake rules program too."""
 
     COMPLETE = {**ANSWER, "note": ""}  # what the rules program says
     QUICK = {**COMPLETE, "quick": True}  # what the caller gets of it
@@ -235,6 +235,21 @@ class BothReadersTest(ReaderCase):
         self.assertEqual(json.loads(done.stdout), answer)
         self.assert_journal(done.stderr, line)
         self.assert_nothing_left()
+
+    def assert_gone(self, pid):
+        for _ in range(50):
+            try:
+                if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                    return
+            except OSError:
+                return
+            time.sleep(0.1)
+        os.kill(pid, signal.SIGKILL)
+        self.fail("left running")
+
+
+class BothReadersTest(RulesCase):
+    """Claude and the rules program, started together."""
 
     def test_the_rules_get_the_request_and_claude_is_started_too(self):
         self.read("sleep 1; " + self.good(), **self.rules(self.complete()))
@@ -310,17 +325,6 @@ class BothReadersTest(ReaderCase):
         self.assert_answered(done, ANSWER, self.CLAUDE + "; rules failed: stopped, as claude had answered")
         self.assert_gone(int((self.tmp / "child").read_text()))
 
-    def assert_gone(self, pid):
-        for _ in range(50):
-            try:
-                if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
-                    return
-            except OSError:
-                return
-            time.sleep(0.1)
-        os.kill(pid, signal.SIGKILL)
-        self.fail("left running")
-
     def test_shadow(self):
         for fields, line in (({}, "complete, agree"), ({"amount": "40.00"}, "complete, differ on amount")):
             with self.subTest(line):
@@ -390,6 +394,99 @@ class BothReadersTest(ReaderCase):
             self.assertFalse((self.tmp / "claude-done").exists())
             self.assert_journal(reader.stderr.read(), self.RULES + "; claude agrees")
         self.assertEqual(reader.returncode, 0)
+
+
+class PdfTest(RulesCase):
+    """A PDF: Claude gets it as it is, the rules its first page as a photo."""
+
+    PDF = b"%PDF-1.7 not really one"
+    PAGE = b"\xff\xd8 the first page"
+    PDF_REQUEST = {**REQUEST, "media_type": "application/pdf", "image": base64.b64encode(PDF).decode()}
+    PHOTO_REQUEST = {**REQUEST, "media_type": "image/jpeg", "image": base64.b64encode(PAGE).decode()}
+
+    def pdftoppm(self, then=None):
+        """Settings for a fake pdftoppm, which prints the page unless told otherwise."""
+        (self.tmp / "page").write_bytes(self.PAGE)
+        fake = self.tmp / "fake-pdftoppm"
+        fake.write_text(f'#!/bin/sh\necho "$*" > "{self.tmp}/pdf-args"\ncat > "{self.tmp}/pdf-stdin"\n'
+                        + (then or f'cat "{self.tmp}/page"') + "\n")
+        fake.chmod(0o755)
+        return {"RECEIPT_PDF": str(fake)}
+
+    def assert_claude_got_the_pdf(self):
+        document, text = json.loads((self.tmp / "stdin").read_text())["message"]["content"]
+        self.assertEqual(document, {"type": "document", "source": {
+            "type": "base64", "media_type": "application/pdf", "data": self.PDF_REQUEST["image"]}})
+        self.assertTrue(text["text"].startswith("Read the attached receipt and fill in"), text["text"][:60])
+        self.assertNotIn("photo", text["text"])
+
+    def test_claude_gets_the_pdf_and_the_rules_its_first_page(self):
+        done = self.read("sleep 1; " + self.good(), self.PDF_REQUEST,
+                         **self.rules(self.missing("payee")), **self.pdftoppm())
+        self.assert_answered(done, ANSWER, self.CLAUDE + r" \(pdf\); rules missing payee")
+        self.assert_claude_got_the_pdf()
+        self.assertEqual((self.tmp / "seen").read_text(), "")
+        self.assertEqual((self.tmp / "pdf-stdin").read_bytes(), self.PDF)
+        self.assertEqual((self.tmp / "pdf-args").read_text(),
+                         "-f 1 -l 1 -scale-to 3200 -jpeg -jpegopt quality=85 -singlefile -\n")
+        self.assertEqual(json.loads((self.tmp / "rules-stdin").read_text()), self.PHOTO_REQUEST)
+
+    def test_the_journal_marks_a_pdf_whatever_its_fate(self):
+        good = "sleep 1; " + self.good()
+        for mode, answer, line in (
+                ("on", self.QUICK, self.RULES + r" \(pdf\); claude agrees"),
+                ("shadow", ANSWER, self.CLAUDE + r" \(pdf\); rules complete, agree"),
+                ("off", ANSWER, self.CLAUDE + r" \(pdf\)")):
+            with self.subTest(mode):
+                done = self.read(good, self.PDF_REQUEST, **self.rules(self.complete(), mode), **self.pdftoppm())
+                self.assert_answered(done, answer, line)
+        done = self.read("sleep 1; echo 'no network' >&2; exit 1", self.PDF_REQUEST, **self.pdftoppm())
+        self.assert_failed(done)
+        self.assert_journal(done.stderr, r"claude exited with 1: no network \(pdf\)")
+
+    def test_only_the_rules_need_a_rendering(self):
+        for request, mode, line in (({**self.PDF_REQUEST, "thorough": True}, "on", r" \(pdf\); asked again"),
+                                    (self.PDF_REQUEST, "off", r" \(pdf\)"), (REQUEST, "on", "; rules missing payee")):
+            with self.subTest(line):
+                done = self.read("sleep 1; " + self.good(), request,
+                                 **self.rules(self.missing("payee"), mode), **self.pdftoppm())
+                self.assert_answered(done, ANSWER, self.CLAUDE + line)
+                self.assertFalse((self.tmp / "pdf-stdin").exists())
+
+    def test_a_pdf_that_cannot_be_rendered_is_left_to_claude(self):
+        for then, env in (("echo 'GIANT' >&2; echo page; exit 1", {}), (":", {}),
+                          ("sleep 15", {"RECEIPT_PDF_TIMEOUT": "0.5"}), (":", {"RECEIPT_PDF": "/no/such/program"})):
+            for mode in ("on", "shadow"):
+                with self.subTest(then=then, env=env, mode=mode):
+                    done = self.read("sleep 1; " + self.good(), self.PDF_REQUEST,
+                                     **{**self.rules(self.complete(), mode), **self.pdftoppm(then), **env})
+                    self.assert_answered(done, ANSWER, self.CLAUDE + r" \(pdf\); rules: pdf not rendered")
+                    self.assert_claude_got_the_pdf()
+                    self.assertFalse((self.tmp / "rules-stdin").exists())
+
+    def test_no_rendering_and_claude_fails(self):
+        for first, render in (("", "sleep 1; exit 1"), ("sleep 1; ", "exit 1")):
+            with self.subTest(claude=first, render=render):
+                done = self.read(first + "echo 'no network' >&2; exit 1", self.PDF_REQUEST,
+                                 **self.rules(self.complete()), **self.pdftoppm(render))
+                self.assert_failed(done)
+                self.assertEqual(done.stderr, b"receipt-reader: claude exited with 1: no network (pdf)\n")
+
+    def test_a_slow_rendering_does_not_hold_claudes_answer_back(self):
+        start = time.monotonic()
+        done = self.read("sleep 1; " + self.good(), self.PDF_REQUEST, **self.rules(self.complete()),
+                         **self.pdftoppm(f'echo $$ > "{self.tmp}/child"; sleep 15'))
+        self.assertLess(time.monotonic() - start, 5)
+        self.assert_answered(done, ANSWER, self.CLAUDE + r" \(pdf\); rules failed: stopped, as claude had answered")
+        self.assertFalse((self.tmp / "rules-stdin").exists())
+        self.assert_gone(int((self.tmp / "child").read_text()))
+
+    def test_a_pdf_that_is_not_base64(self):
+        done = self.read(self.good(), {**self.PDF_REQUEST, "image": "not base64!"},
+                         **self.rules(self.complete()), **self.pdftoppm())
+        self.assert_failed(done)
+        self.assertFalse((self.tmp / "args").exists())
+        self.assertFalse((self.tmp / "pdf-stdin").exists())
 
 
 class PromptTest(unittest.TestCase):
