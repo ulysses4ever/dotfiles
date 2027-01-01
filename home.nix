@@ -175,10 +175,17 @@
     # monorepo, and it sidesteps the "Cannot find Git revision" fetchGit
     # failures upstream reports on Nix newer than 2.18.
     experimentalFetchTree = true;
-    # tree-sitter grammars for c-ts-mode and c++-ts-mode, which doom.d/config.el
-    # uses for C and C++
+    # tree-sitter grammars: C and C++ for the modes doom.d/config.el picks, the
+    # rest for Doom's (javascript +tree-sitter), which also takes .js and .tsx
     extraPackages = epkgs: [
-      (epkgs.treesit-grammars.with-grammars (g: [ g.tree-sitter-c g.tree-sitter-cpp ]))
+      (epkgs.treesit-grammars.with-grammars (g: [
+        g.tree-sitter-c
+        g.tree-sitter-cpp
+        g.tree-sitter-typescript
+        g.tree-sitter-tsx
+        g.tree-sitter-javascript
+        g.tree-sitter-jsdoc
+      ]))
     ];
     # Programs on Emacs's own PATH: the first three are the module's default,
     # the rest `doom doctor` asked for. SPC c f runs nixfmt on Nix and prettier on
