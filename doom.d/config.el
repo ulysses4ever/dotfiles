@@ -456,6 +456,26 @@ With prefix arg EXTERNAL, open it in the system browser instead."
 (setq c-ts-mode-indent-offset 4
       c-ts-mode-indent-style #'+c-ts-doom-indent-style)
 
+;; A new window from emacsclient shows the main workspace. Doom gives each one
+;; after the first a workspace of its own, #1 and so on. persp-mode restores
+;; main's layout there, but then the server asks it for a buffer to show, and it
+;; names the last file opened in any workspace. Name the buffer already shown or,
+;; if the layout's own was killed since, the one that main used last.
+(defun +workspaces-name-own-buffer (frame)
+  (let ((workspace (get-frame-persp frame)))
+    (setq persp-special-last-buffer
+          (or (seq-find (lambda (buffer) (persp-contain-buffer-p buffer workspace))
+                        (cons (window-buffer (frame-selected-window frame))
+                              (buffer-list)))
+              (doom-fallback-buffer)))))
+(after! persp-mode
+  (setq persp-emacsclient-init-frame-behaviour-override +workspaces-main)
+  ;; late, so after `persp-init-new-frame'
+  (add-hook 'after-make-frame-functions #'+workspaces-name-own-buffer 90)
+  ;; The server deletes a closing window itself while the hooks for that still
+  ;; run, so persp-mode hears of it again once it is gone, and reports an error.
+  (advice-add 'persp-delete-frame :before-while #'frame-live-p))
+
 ;; Claude Code sessions run in Claude's background daemon, and vterm buffers only
 ;; show them, through `claude attach': closing a buffer or restarting Emacs
 ;; leaves a session running, and after a reboot attaching wakes it. SPC o c
