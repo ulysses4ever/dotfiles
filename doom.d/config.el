@@ -156,9 +156,9 @@ nothing happens."
 
 (map! :n "C-i" "i ESC r" :desc "Insert a character without leaving the normal mode.")
 
-;; too fast completion popup is annoying; Doom's default is 0.2
-(after! company
-  (setq company-idle-delay 0.5))
+;; too fast completion popup is annoying; Doom's default is 0.24
+(after! corfu-auto
+  (setq corfu-auto-delay 0.5))
 
 ;; saner defaults for evil, thanks to:
 ;; https://tecosaur.github.io/emacs-config/config.html
@@ -245,7 +245,8 @@ nothing happens."
                          1 2 3))
     (add-to-list 'compilation-error-regexp-alist 'pyret)))
 
-;; accept completion from copilot and fallback to company
+;; Tab accepts Copilot's suggestion when there is one, and otherwise moves through
+;; corfu's popup
 (use-package! copilot
   :hook (prog-mode . copilot-mode)
   :bind (:map copilot-completion-map
