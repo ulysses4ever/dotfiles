@@ -180,6 +180,17 @@
     extraPackages = epkgs: [
       (epkgs.treesit-grammars.with-grammars (g: [ g.tree-sitter-c g.tree-sitter-cpp ]))
     ];
+    # Programs on Emacs's own PATH: the first three are the module's default,
+    # the rest `doom doctor` asked for. nixfmt is behind M-x nix-format-buffer,
+    # shellcheck marks mistakes in shell scripts, dot draws org-roam's graph.
+    extraBinPackages = [
+      config.programs.ripgrep.package
+      config.programs.git.package
+      config.programs.fd.package
+      pkgs.nixfmt
+      pkgs.shellcheck
+      pkgs.graphviz-nox
+    ];
     # copilot.el now ships its own copilot-chat.el, and so does the separate
     # copilot-chat package (chep) that packages.el pulls in. Both
     # `(provide 'copilot-chat)`, so whichever sits first on load-path is the
