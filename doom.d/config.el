@@ -486,23 +486,26 @@ With prefix arg EXTERNAL, open it in the system browser instead."
   ;; run, so persp-mode hears of it again once it is gone, and reports an error.
   (advice-add 'persp-delete-frame :before-while #'frame-live-p))
 
-;; Claude Code sessions run in Claude's background daemon, and vterm buffers only
-;; show them, through `claude attach': closing a buffer or restarting Emacs
+;; Claude Code sessions run in Claude's background daemon, and terminal buffers
+;; only show them, through `claude attach': closing one or restarting Emacs
 ;; leaves a session running, and after a reboot attaching wakes it. SPC o c
 ;; starts a session that way, offering its name for the buffer's name too. ←
 ;; in a session Claude runs in the terminal itself moves it there as well, and
 ;; ← in any session leads to Claude's agent view, `claude agents', where another
 ;; one can be picked for the same terminal; the terminal's title then names it.
-;; Once a minute, the sessions are recorded, each with the vterm buffer showing
-;; it, if one does, and that buffer's workspaces, and the buffers are named
-;; *vterm*cc*NAME. A session that stops while Emacs runs was ended on purpose
-;; and leaves the record; one that an Emacs restart or a reboot killed stays in
-;; it. SPC o C reopens the buffers, in their workspaces, and restarts what the
-;; record has that isn't running, in the background. It follows a conversation
-;; that went on in another session, as a busy one does when its terminal hangs
-;; up, and it never starts a conversation twice. SPC o . picks one of the
-;; buffers and shows it in its workspace.
+;; Once a minute, the sessions are recorded, each with the buffer showing it, if
+;; one does, and that buffer's workspaces, and the buffers are named
+;; *term*cc*NAME, whichever terminal they run in: new ones open in ghostel where
+;; Doom has it, and else in vterm. A session that stops while Emacs runs was
+;; ended on purpose and leaves the record; one that an Emacs restart or a reboot
+;; killed stays in it. SPC o C reopens the buffers, in their workspaces, and
+;; restarts what the record has that isn't running, in the background. It follows
+;; a conversation that went on in another session, as a busy one does when its
+;; terminal hangs up, and it never starts a conversation twice. SPC o . picks one
+;; of the buffers and shows it in its workspace.
 (defvar +claude-program "claude")
+(defvar +claude-terminal (if (modulep! :term ghostel) 'ghostel 'vterm)
+  "The terminal new Claude buffers open in: `ghostel' or `vterm'.")
 (defvar +claude-new-session-args
   '("--model" "opus" "--effort" "xhigh" "--remote-control") ; opus: the latest one
   "Flags for a session started with `+claude/new-session'.")
@@ -513,7 +516,7 @@ With prefix arg EXTERNAL, open it in the system browser instead."
 (defvar +claude-sessions-file
   (file-name-concat doom-profile-data-dir "claude-sessions.eld"))
 (defvar +claude--seen nil "Ids of the sessions seen running in this Emacs.")
-(defvar +claude--shown nil "Ids of the sessions seen in a vterm buffer in this Emacs.")
+(defvar +claude--shown nil "Ids of the sessions seen in a terminal buffer in this Emacs.")
 (defvar +claude--missing nil "Ids seen before that weren't running at the last check.")
 (defvar +claude--reopened nil
   "What SPC o C reopened in this Emacs, as (ID . BUFFER-OR-TIME), so a second
@@ -521,9 +524,9 @@ press can't reopen it again: while its buffer lives, or for two minutes after a
 respawn, before Claude lists it as running.")
 (defvar +claude--timer nil)
 (defvar-local +claude--title nil
-  "The title last given to this vterm buffer's terminal.")
+  "The title last given to this vterm buffer; ghostel keeps its own.")
 (defvar-local +claude--showing nil
-  "Id of the background session this vterm buffer was last seen to show.")
+  "Id of the background session this buffer was last seen to show.")
 
 ;; vterm drops the title unless it is to name the buffer (`vterm-buffer-name-string')
 (defun +claude--note-title (title)
@@ -592,13 +595,22 @@ A failed listing skips the call, so it can't pass for no sessions running."
                                     (file-name-nondirectory arg)))
                   argv)))
 
-(defun +claude--in-vterm-buffers ()
-  "The processes running in vterm buffers, as (PID . BUFFER): what the shells
+(defun +claude--terminal-pid (buffer)
+  "The process that the terminal in BUFFER runs, its shell, if BUFFER has one."
+  (pcase (buffer-local-value 'major-mode buffer)
+    ('vterm-mode (when-let* ((shell (get-buffer-process buffer)))
+                   (process-id shell)))
+    ;; Emacs's own process there is a pipe to ghostel's module, without a pid
+    ('ghostel-mode (and (process-live-p (buffer-local-value 'ghostel--process buffer))
+                        (buffer-local-value 'ghostel--pid buffer)))))
+
+(defun +claude--terminal-processes ()
+  "The processes running in terminal buffers, as (PID . BUFFER): what the shells
 started, and what any of that but Claude started in turn, as `nix shell' does."
   (cl-loop for buffer in (buffer-list)
-           for shell = (get-buffer-process buffer)
-           when (and shell (eq (buffer-local-value 'major-mode buffer) 'vterm-mode))
-           nconc (cl-loop for pid in (+claude--children (process-id shell))
+           for shell = (+claude--terminal-pid buffer)
+           when shell
+           nconc (cl-loop for pid in (+claude--children shell)
                           collect (cons pid buffer)
                           unless (+claude--argv pid)
                           nconc (mapcar (lambda (child) (cons child buffer))
@@ -671,7 +683,9 @@ means the old session was resumed after all, and the mark no longer holds."
 
 (defun +claude--titled (buffer sessions)
   "The background SESSIONS that the title of BUFFER's terminal names, by id."
-  (when-let* ((title (buffer-local-value '+claude--title buffer)))
+  (when-let* ((title (if (eq (buffer-local-value 'major-mode buffer) 'ghostel-mode)
+                         (buffer-local-value 'ghostel-title buffer)
+                       (buffer-local-value '+claude--title buffer))))
     (cl-loop for session in sessions
              for name = (plist-get session :name)
              when (and name (equal (plist-get session :kind) "background")
@@ -681,7 +695,7 @@ means the old session was resumed after all, and the mark no longer holds."
              collect (plist-get session :id))))
 
 (defun +claude--viewers (sessions processes)
-  "The background SESSIONS that vterm PROCESSES show, as (ID . BUFFER).
+  "The background SESSIONS that terminal PROCESSES show, as (ID . BUFFER).
 `claude attach ID' shows ID. After ←, there or in a Claude whose own session
 went to the background, the terminal shows what was picked in Claude's agent
 view, by its title, or that view itself. With the view, a buffer still counts
@@ -716,8 +730,8 @@ as showing the session it showed before, while no other buffer does."
     (nreverse viewers)))
 
 (defun +claude--by-buffer (sessions processes viewers)
-  "The SESSIONS in vterm buffers, as (BUFFER . SESSION): those that VIEWERS says
-are shown, and those running in PROCESSES."
+  "The SESSIONS in terminal buffers, as (BUFFER . SESSION): those that VIEWERS
+says are shown, and those running in PROCESSES."
   (cl-loop for (key . buffer) in (append viewers processes) ; an id, or a pid
            for session = (seq-find (lambda (s) (member key (list (plist-get s :id)
                                                                  (plist-get s :pid))))
@@ -731,8 +745,8 @@ are shown, and those running in PROCESSES."
              when (persp-contain-buffer-p buffer workspace)
              collect (persp-name workspace))))
 
-(defun +claude--in-vterms (sessions processes)
-  "The SESSIONS running in vterm PROCESSES, in the form they are recorded in."
+(defun +claude--in-terminals (sessions processes)
+  "The SESSIONS running in terminal PROCESSES, in the form they are recorded in."
   (cl-loop for session in sessions
            for pid = (plist-get session :pid)
            for buffer = (and pid (equal (plist-get session :kind) "interactive")
@@ -747,7 +761,7 @@ are shown, and those running in PROCESSES."
 
 (defun +claude--in-background (sessions viewers)
   "The background SESSIONS running or shown, in the form they are recorded in,
-with the vterm buffer that VIEWERS says shows one."
+with the buffer that VIEWERS says shows one."
   (cl-loop for session in sessions
            for id = (plist-get session :id)
            for viewer = (cdr (assoc id viewers))
@@ -784,20 +798,23 @@ BUFFER."
   buffer)
 
 (defun +claude--buffer-name (old name)
-  "What to call the vterm buffer with the session NAME, so far called OLD:
-*vterm*cc*NAME, or *vterm*cc*TEXT if OLD is *vterm*TEXT. Any other OLD stays."
-  (cond ((null old) (concat "*vterm*cc*" name))
-        ((string-match "\\`\\*vterm\\*\\(?:cc\\*\\)?\\(.*?\\)\\(?:<[0-9]+>\\)?\\'" old)
+  "What to call the terminal buffer with the session NAME, so far called OLD:
+*term*cc*NAME, or *term*cc*TEXT if OLD is *vterm*TEXT, say, or *vterm*cc*TEXT,
+as these buffers were called before ghostel. Any other OLD stays."
+  (cond ((null old) (concat "*term*cc*" name))
+        ((string-match (concat "\\`\\*\\(?:term\\|vterm\\|ghostel\\)\\*\\(?:cc\\*\\)?"
+                               "\\(.*?\\)\\(?:<[0-9]+>\\)?\\'")
+                       old)
          (let ((text (match-string 1 old)))
-           (concat "*vterm*cc*" (if (equal text "") name text))))
+           (concat "*term*cc*" (if (equal text "") name text))))
         (t old)))
 
 (defun +claude--name-buffers (by-buffer)
-  "Name the vterm buffers of BY-BUFFER, as (BUFFER . SESSION), after Claude."
+  "Name the buffers of BY-BUFFER, as (BUFFER . SESSION), after Claude."
   (pcase-dolist (`(,buffer . ,session) by-buffer)
     (let* ((old (buffer-name buffer))
            (new (+claude--buffer-name old (plist-get session :name))))
-      (unless (or (string-prefix-p "*vterm*cc*" old) (equal new old))
+      (unless (or (string-prefix-p "*term*cc*" old) (equal new old))
         (with-current-buffer buffer (rename-buffer new t))))))
 
 (defun +claude--read-record ()
@@ -823,7 +840,7 @@ conversation went on from."
            (equal (plist-get entry :background) (plist-get running :background)))))
 
 (defun +claude--shown-p (entry)
-  "Whether ENTRY's session was seen in a vterm buffer in this Emacs."
+  "Whether ENTRY's session was seen in a terminal buffer in this Emacs."
   (or (member (plist-get entry :session) +claude--shown)
       (and (plist-get entry :background)
            (member (plist-get entry :background) +claude--shown))))
@@ -873,31 +890,40 @@ none yet."
   (when (executable-find +claude-program)
     (+claude--agents-async
      (lambda (sessions)
-       (let* ((processes (+claude--in-vterm-buffers))
+       (let* ((processes (+claude--terminal-processes))
               (viewers (+claude--viewers sessions processes)))
          (+claude--name-buffers (+claude--by-buffer sessions processes viewers))
-         (+claude--record (append (+claude--in-vterms sessions processes)
+         (+claude--record (append (+claude--in-terminals sessions processes)
                                   (+claude--in-background sessions viewers))))))))
 
-(defun +claude--shell-command (args)
-  "The command line running Claude with ARGS, quoted for the vterm shell."
+(defun +claude--shell-command (args shell)
+  "The command line running Claude with ARGS, quoted for SHELL."
   (mapconcat (lambda (arg)
                (cond ((string-match-p "\\`[[:alnum:]_./:=@%+,-]+\\'" arg) arg)
-                     ((string-suffix-p "fish" vterm-shell)
+                     ((string-suffix-p "fish" shell)
                       (concat "'" (replace-regexp-in-string "[\\']" "\\\\\\&" arg) "'"))
                      (t (shell-quote-argument arg))))
              (cons +claude-program args) " "))
 
 (defun +claude--launch (dir name &rest commands)
-  "Type Claude COMMANDS, each a list of arguments, into the shell of a new vterm
-buffer NAME started in DIR, to run one after another."
-  (require 'vterm)                      ; a fresh Emacs hasn't loaded it yet
-  (let ((default-directory (file-name-as-directory
-                            (expand-file-name (if (and dir (file-directory-p dir)) dir "~")))))
-    (with-current-buffer (save-window-excursion (vterm (generate-new-buffer-name name)))
-      (vterm-send-string (mapconcat #'+claude--shell-command commands "; "))
-      (vterm-send-return)
-      (current-buffer))))
+  "Type Claude COMMANDS, each a list of arguments, into the shell of a new
+terminal buffer NAME started in DIR, to run one after another."
+  (require +claude-terminal)            ; a fresh Emacs hasn't loaded it yet
+  (let* ((default-directory (file-name-as-directory
+                             (expand-file-name (if (and dir (file-directory-p dir)) dir "~"))))
+         (name (generate-new-buffer-name name))
+         (line (lambda (shell)
+                 (mapconcat (lambda (args) (+claude--shell-command args shell)) commands "; "))))
+    (pcase +claude-terminal
+      ('ghostel
+       (with-current-buffer (ghostel-create name)
+         (ghostel-send-string (concat (funcall line (car (ensure-list ghostel-shell))) "\r"))
+         (current-buffer)))
+      ('vterm
+       (with-current-buffer (save-window-excursion (vterm name))
+         (vterm-send-string (funcall line vterm-shell))
+         (vterm-send-return)
+         (current-buffer))))))
 
 (defun +claude--start-background (dir args)
   "Start Claude with ARGS in the background, in DIR, and return the session's id.
@@ -938,7 +964,7 @@ in the home directory; ← then moves the session to the background."
 
 (defun +claude--plan (entry sessions shown)
   "What reopening the recorded ENTRY takes, given the listed SESSIONS and the
-ids of those SHOWN in vterm buffers: nil, (attach ID), (respawn ID) or (resume
+ids of those SHOWN in terminal buffers: nil, (attach ID), (respawn ID) or (resume
 SESSION)."
   (let* ((recorded (plist-get entry :session))
          (now (+claude--now recorded))
@@ -974,7 +1000,7 @@ SESSION)."
 
 (defun +claude/restore-sessions (&optional pick)
   "Reopen the recorded Claude sessions that aren't running or aren't shown.
-A session's vterm buffer reopens as `claude attach', which wakes the session if
+A session's buffer reopens as `claude attach', which wakes the session if
 it isn't running. One that Claude ran in the terminal itself, and that died
 with Emacs, goes on in the background first, under the same id, or in the
 terminal again where Claude has to ask for trust; one in the background without
@@ -986,11 +1012,11 @@ rest are forgotten."
   (interactive "P")
   (let*
       ((sessions (+claude--agents))
-       (processes (+claude--in-vterm-buffers))
+       (processes (+claude--terminal-processes))
        (record (+claude--read-record))
        (shown (append (mapcar #'car (+claude--viewers sessions processes))
                       (mapcar (lambda (s) (plist-get s :session))
-                              (+claude--in-vterms sessions processes))
+                              (+claude--in-terminals sessions processes))
                       (mapcar #'car (setq +claude--reopened
                                           (seq-filter #'+claude--reopening-p
                                                       +claude--reopened)))))
@@ -1046,8 +1072,8 @@ rest are forgotten."
 
 (defun +claude/new-session (dir name bufname)
   "Start a Claude session called NAME in DIR, in the background, and show it in a
-vterm buffer called BUFNAME. Interactively, BUFNAME starts out as
-*vterm*cc*NAME, to keep or edit."
+terminal buffer called BUFNAME. Interactively, BUFNAME starts out as
+*term*cc*NAME, to keep or edit."
   (interactive
    (let* ((dir (read-directory-name "Directory: " (or (doom-project-root) default-directory)))
           (name (read-string "Session name: "
@@ -1090,11 +1116,11 @@ current one, then any but the main one."
           (t (or state "idle")))))
 
 (defun +claude/switch-to-session ()
-  "Pick one of the vterm buffers with Claude in them, and show it in its
+  "Pick one of the terminal buffers with Claude in them, and show it in its
 workspace. The one used last comes first, and the one shown here last."
   (interactive)
   (let* ((sessions (+claude--agents))
-         (processes (+claude--in-vterm-buffers))
+         (processes (+claude--terminal-processes))
          (by-buffer (+claude--by-buffer sessions processes
                                         (+claude--viewers sessions processes)))
          (claudes (cl-loop for (pid . buffer) in processes
@@ -1104,7 +1130,7 @@ workspace. The one used last comes first, and the one shown here last."
          (names (mapcar #'buffer-name (if (memq here buffers)
                                           (append (remq here buffers) (list here))
                                         buffers))))
-    (unless names (user-error "No vterm buffer has Claude in it"))
+    (unless names (user-error "No terminal buffer has Claude in it"))
     (let* ((width (apply #'max (mapcar #'string-width names)))
            (annotate (lambda (name)
                        (let* ((buffer (get-buffer name))
@@ -1128,6 +1154,10 @@ workspace. The one used last comes first, and the one shown here last."
       (if-let* ((window (get-buffer-window buffer)))
           (select-window window)
         (switch-to-buffer buffer)))))
+
+;; Esc leaves insert state in ghostel, as in vterm; by default it would go to a
+;; full-screen program such as Claude, which it interrupts. C-c C-r sends it there.
+(setq evil-ghostel-escape 'evil)
 
 (unless +claude--timer
   (setq +claude--timer (run-with-timer 60 60 #'+claude--check)))

@@ -137,19 +137,20 @@
   # ./doom.d is baked into the store rather than symlinked to ~/.config/doom,
   # so a config edit takes a rebuild plus an Emacs restart; `doom sync` and
   # `doom/reload` no longer apply. vterm and pdf-tools used to be added here by
-  # hand: Doom's :term vterm and :tools pdf modules pull them now, with their
-  # native halves (libvterm, epdfinfo) built by Nix.
+  # hand: Doom's :term and :tools pdf modules pull them now, with their native
+  # halves (ghostel's module, libvterm, epdfinfo) built by Nix.
   services.emacs.enable = true;
-  # Start with the desktop rather than at boot, so that Emacs and its vterms get
-  # the desktop's environment (sway/config hands it to systemd first). On a text
-  # console or over SSH with nobody at the desktop, use `emacs -nw`.
+  # Start with the desktop rather than at boot, so that Emacs and its terminals
+  # get the desktop's environment (sway/config hands it to systemd first). On a
+  # text console or over SSH with nobody at the desktop, use `emacs -nw`.
   services.emacs.startWithUserSession = "graphical";
   systemd.user.services.emacs.Service = {
     # Stopping Emacs signals Emacs alone, not everything in its cgroup. Claude's
-    # background-session daemon is started by a Claude session in a vterm and so
-    # lands in this cgroup; the default control-group mode killed it, and every
-    # background session with it, on each Emacs restart. Emacs still takes its
-    # vterm shells down: they hang up when it closes their terminals.
+    # background-session daemon is started by a Claude session in an Emacs
+    # terminal and so lands in this cgroup; the default control-group mode
+    # killed it, and every background session with it, on each Emacs restart.
+    # Emacs still takes its shells down: they hang up when it closes their
+    # terminals.
     KillMode = "process";
     # A pgtk Emacs exits (status 1) when its Wayland display goes, so the end of
     # the desktop session ends Emacs, and the module's Restart=on-failure used
