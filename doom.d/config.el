@@ -449,11 +449,14 @@ With prefix arg EXTERNAL, open it in the system browser instead."
   (add-to-list 'major-mode-remap-alist remap))
 
 ;; K&R at 4 columns plus indented case labels: Doom's cc-mode "doom" style.
+;; c-ts-mode--simple-indent-rules is internal to c-ts-mode: when a new Emacs
+;; renames it, as 31 did, C files open with an error and nothing indents them.
 (defun +c-ts-doom-indent-style ()
-  `(((node-is "case") parent-bol c-ts-mode-indent-offset)
-    ,@(alist-get 'k&r (c-ts-mode--indent-styles
-                       (if (derived-mode-p 'c++-ts-mode) 'cpp 'c)))))
-(setq c-ts-mode-indent-offset 4
+  (let ((lang (if (derived-mode-p 'c++-ts-mode) 'cpp 'c)))
+    `((,lang
+       ((node-is "case") parent-bol c-ts-indent-offset)
+       ,@(alist-get lang (c-ts-mode--simple-indent-rules lang 'k&r))))))
+(setq c-ts-indent-offset 4
       c-ts-mode-indent-style #'+c-ts-doom-indent-style)
 
 ;; A new window from emacsclient shows the main workspace. Doom gives each one
