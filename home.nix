@@ -181,13 +181,15 @@
       (epkgs.treesit-grammars.with-grammars (g: [ g.tree-sitter-c g.tree-sitter-cpp ]))
     ];
     # Programs on Emacs's own PATH: the first three are the module's default,
-    # the rest `doom doctor` asked for. nixfmt is behind M-x nix-format-buffer,
-    # shellcheck marks mistakes in shell scripts, dot draws org-roam's graph.
+    # the rest `doom doctor` asked for. SPC c f runs nixfmt on Nix and prettier on
+    # HTML, CSS, JavaScript and TypeScript; shellcheck marks mistakes in shell
+    # scripts; dot draws org-roam's graph.
     extraBinPackages = [
       config.programs.ripgrep.package
       config.programs.git.package
       config.programs.fd.package
       pkgs.nixfmt
+      pkgs.prettier
       pkgs.shellcheck
       pkgs.graphviz-nox
     ];
