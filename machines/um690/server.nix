@@ -39,7 +39,7 @@
     ./photo-backup.nix
     # smartd on the two internal disks, problems as desktop notices (2026-12-28).
     ./disk-health.nix
-    # A restart after a freeze (2026-12-31).
+    # A restart after a freeze, and temperatures in the log (2026-12-31).
     ./crash-watch.nix
     # ~/Dropbox on the web, mostly for the iPhone, behind Access (2026-10-31).
     ./dropbox-web.nix
