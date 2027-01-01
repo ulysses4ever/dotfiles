@@ -489,7 +489,7 @@ With prefix arg EXTERNAL, open it in the system browser instead."
 ;; Claude Code sessions run in Claude's background daemon, and terminal buffers
 ;; only show them, through `claude attach': closing one or restarting Emacs
 ;; leaves a session running, and after a reboot attaching wakes it. SPC o c
-;; starts a session that way, offering its name for the buffer's name too. ←
+;; starts a session that way, asking for a workspace, a folder and a name. ←
 ;; in a session Claude runs in the terminal itself moves it there as well, and
 ;; ← in any session leads to Claude's agent view, `claude agents', where another
 ;; one can be picked for the same terminal; the terminal's title then names it.
@@ -502,7 +502,9 @@ With prefix arg EXTERNAL, open it in the system browser instead."
 ;; restarts what the record has that isn't running, in the background. It follows
 ;; a conversation that went on in another session, as a busy one does when its
 ;; terminal hangs up, and it never starts a conversation twice. SPC o . picks one
-;; of the buffers and shows it in its workspace.
+;; of the buffers and shows it in its workspace. SPC o , revives a session
+;; that no buffer shows, such as one that Claude put to sleep, as it does after 8
+;; idle hours, asking for a workspace and a name.
 (defvar +claude-program "claude")
 (defvar +claude-terminal (if (modulep! :term ghostel) 'ghostel 'vterm)
   "The terminal new Claude buffers open in: `ghostel' or `vterm'.")
@@ -1070,23 +1072,6 @@ rest are forgotten."
       (message "Reopened %d Claude session%s%s" n (if (= n 1) "" "s")
                (if failed (concat "; not: " (string-join (nreverse failed) "; ")) "")))))
 
-(defun +claude/new-session (dir name bufname)
-  "Start a Claude session called NAME in DIR, in the background, and show it in a
-terminal buffer called BUFNAME. Interactively, BUFNAME starts out as
-*term*cc*NAME, to keep or edit."
-  (interactive
-   (let* ((dir (read-directory-name "Directory: " (or (doom-project-root) default-directory)))
-          (name (read-string "Session name: "
-                             (file-name-nondirectory (directory-file-name dir)))))
-     (list dir name (read-string "Buffer name: " (+claude--buffer-name nil name)))))
-  (let ((buffer (+claude--launch dir bufname
-                                 (+claude--background-args
-                                  dir (append +claude-new-session-args
-                                              (list "--name" name))))))
-    (+claude--into-workspaces buffer nil)
-    (pop-to-buffer-same-window buffer))
-  (run-with-timer 15 nil #'+claude--check))
-
 (defun +claude--home (buffer session)
   "The workspace to show BUFFER in, with its SESSION. Showing a buffer in another
 workspace adds it there as well, so it can belong to several: the one named in
@@ -1115,6 +1100,30 @@ current one, then any but the main one."
           ((or (equal state "working") (equal (plist-get session :status) "busy")) "working")
           (t (or state "idle")))))
 
+(defun +claude--choose (prompt names annotate &optional new)
+  "Ask with PROMPT for one of NAMES, listed in this order, the first being the
+default, each with what ANNOTATE says about it. With NEW, take other names too."
+  (let* ((width (apply #'max (mapcar #'string-width names)))
+         (annotate (lambda (name)
+                     (concat (make-string (- (+ width 2) (string-width name)) ?\s)
+                             (funcall annotate name)))))
+    (completing-read prompt
+                     (lambda (string predicate action)
+                       (if (eq action 'metadata)
+                           `(metadata (annotation-function . ,annotate)
+                                      (display-sort-function . identity)
+                                      (cycle-sort-function . identity))
+                         (complete-with-action action names string predicate)))
+                     nil (not new) nil nil (car names))))
+
+(defun +claude--show (buffer workspace)
+  "Show BUFFER in WORKSPACE, or in the current one if that is nil."
+  (when (and workspace (not (equal workspace (+workspace-current-name))))
+    (+workspace/switch-to workspace))
+  (if-let* ((window (get-buffer-window buffer)))
+      (select-window window)
+    (switch-to-buffer buffer)))
+
 (defun +claude/switch-to-session ()
   "Pick one of the terminal buffers with Claude in them, and show it in its
 workspace. The one used last comes first, and the one shown here last."
@@ -1131,29 +1140,150 @@ workspace. The one used last comes first, and the one shown here last."
                                           (append (remq here buffers) (list here))
                                         buffers))))
     (unless names (user-error "No terminal buffer has Claude in it"))
-    (let* ((width (apply #'max (mapcar #'string-width names)))
-           (annotate (lambda (name)
-                       (let* ((buffer (get-buffer name))
-                              (session (alist-get buffer by-buffer)))
-                         (format "%s  %-12s  %-12s  %s"
-                                 (make-string (- width (string-width name)) ?\s)
-                                 (+claude--state session)
-                                 (or (+claude--home buffer session) "")
-                                 (or (plist-get session :name) "")))))
-           (table (lambda (string predicate action)
-                    (if (eq action 'metadata)
-                        `(metadata (annotation-function . ,annotate)
-                                   (display-sort-function . identity)
-                                   (cycle-sort-function . identity))
-                      (complete-with-action action names string predicate))))
-           (buffer (get-buffer (completing-read "Claude session: " table nil t
-                                                nil nil (car names))))
+    (let* ((about (lambda (name)
+                    (let* ((buffer (get-buffer name))
+                           (session (alist-get buffer by-buffer)))
+                      (format "%-12s  %-12s  %s"
+                              (+claude--state session)
+                              (or (+claude--home buffer session) "")
+                              (or (plist-get session :name) "")))))
+           (buffer (get-buffer (+claude--choose "Claude session: " names about)))
            (home (+claude--home buffer (alist-get buffer by-buffer))))
-      (when (and home (not (equal home (+workspace-current-name))))
-        (+workspace/switch-to home))
-      (if-let* ((window (get-buffer-window buffer)))
-          (select-window window)
-        (switch-to-buffer buffer)))))
+      (+claude--show buffer home))))
+
+(defun +claude--last-used (session)
+  "When SESSION's transcript last changed, in seconds, or 0 if it has none."
+  (if-let* ((file (car (file-expand-wildcards
+                        (expand-file-name (format "projects/*/%s.jsonl" (plist-get session :sessionId))
+                                          +claude-dir)))))
+      (float-time (file-attribute-modification-time (file-attributes file)))
+    0))
+
+(defun +claude--unopened (sessions viewers)
+  "The background SESSIONS that VIEWERS says no buffer shows, the last used first,
+without those whose conversation went on in another session."
+  (seq-sort-by #'+claude--last-used #'>
+               (seq-filter (lambda (s)
+                             (and (equal (plist-get s :kind) "background")
+                                  (not (assoc (plist-get s :id) viewers))
+                                  (not (+claude--continued-in (plist-get s :sessionId)))))
+                           sessions)))
+
+(defun +claude--read-unopened ()
+  "Ask for a session that no buffer shows."
+  (let* ((sessions (+claude--agents))
+         (unopened (+claude--unopened
+                    sessions (+claude--viewers sessions (+claude--terminal-processes))))
+         (titles (mapcar (lambda (s) (plist-get s :name)) unopened))
+         (choices (cl-loop for s in unopened
+                           for (name id) = (list (plist-get s :name) (plist-get s :id))
+                           collect (cons (cond ((null name) id)
+                                               ((> (seq-count (lambda (n) (equal n name)) titles) 1)
+                                                (format "%s (%s)" name id))
+                                               (t name))
+                                         s))))
+    (unless choices (user-error "Every Claude session has a buffer already"))
+    (cdr (assoc (+claude--choose
+                 "Revive Claude session: " (mapcar #'car choices)
+                 (lambda (name)
+                   (let* ((s (cdr (assoc name choices)))
+                          (used (+claude--last-used s)))
+                     (format "%-12s  %-10s  %s"
+                             (cond ((plist-get s :pid) (+claude--state s))
+                                   ((equal (plist-get s :state) "stopped") "stopped")
+                                   (t "asleep"))
+                             (if (zerop used) "unused" (format-time-string "%F" used))
+                             (abbreviate-file-name (or (plist-get s :cwd) ""))))))
+                choices))))
+
+(defun +claude--suggest-workspace (name)
+  "The workspace called like the session NAME, going by letters and digits only,
+as job-search for JobSearch2026, or else the current one."
+  (let* ((plain (lambda (s) (downcase (replace-regexp-in-string "[^[:alnum:]]" "" s))))
+         (session (funcall plain (or name "")))
+         (alike (seq-filter (lambda (workspace)
+                              (let ((w (funcall plain workspace)))
+                                (and (not (equal workspace +workspaces-main))
+                                     (not (equal w ""))
+                                     (string-search w session))))
+                            (+workspace-list-names))))
+    (or (car (seq-sort-by #'length #'> alike))
+        (+workspace-current-name))))
+
+(defun +claude--read-workspace (suggested)
+  "Ask for a workspace, SUGGESTED first. A new name is fine too."
+  (let ((current (+workspace-current-name)))
+    (+claude--choose "Workspace: "
+                     (cons suggested (remove suggested (+workspace-list-names)))
+                     (lambda (name) (if (equal name current) "current" ""))
+                     t)))
+
+(defun +claude--suggest-name (workspace other)
+  "A buffer name for a session in WORKSPACE: after the workspace, or after OTHER
+if that is the main one or has a buffer with Claude already."
+  (concat "*term*cc*"
+          (if (or (equal workspace +workspaces-main)
+                  (seq-some (lambda (buffer)
+                              (and (string-prefix-p "*term*cc*" (buffer-name buffer))
+                                   (equal (+claude--home buffer nil) workspace)))
+                            (buffer-list)))
+              other
+            workspace)))
+
+(defun +claude--session-name (bufname)
+  "The name for the session in a buffer called BUFNAME."
+  (if (string-prefix-p "*term*cc*" bufname)
+      (string-remove-prefix "*term*cc*" bufname)
+    (string-trim bufname "\\*+" "\\*+")))
+
+(defun +claude--folder (workspace)
+  "The folder in use in WORKSPACE: where its file or Claude buffer used last is."
+  (let* ((buffer (unless (equal workspace (+workspace-current-name))
+                   (seq-find (lambda (b)
+                               (and (or (buffer-file-name b)
+                                        (string-prefix-p "*term*cc*" (buffer-name b)))
+                                    (member workspace (+claude--workspaces-of b))))
+                             (buffer-list))))
+         (dir (if buffer (buffer-local-value 'default-directory buffer) default-directory)))
+    (or (doom-project-root dir) dir)))
+
+(defun +claude--open (dir workspace bufname args)
+  "Show what Claude with ARGS shows, in a new terminal buffer BUFNAME started in
+DIR, in WORKSPACE, which is created if need be."
+  (+claude--show (+claude--into-workspaces (+claude--launch dir bufname args)
+                                           (list workspace))
+                 workspace)
+  (run-with-timer 15 nil #'+claude--check))
+
+(defun +claude/new-session (workspace dir bufname)
+  "Start a Claude session in DIR, in the background, and show it in WORKSPACE, in
+a terminal buffer called BUFNAME. The session is called what follows *term*cc*
+there."
+  (interactive
+   (let* ((workspace (+claude--read-workspace (+workspace-current-name)))
+          (dir (read-directory-name "Directory: " (+claude--folder workspace))))
+     (list workspace dir
+           (read-string "Buffer name: "
+                        (+claude--suggest-name
+                         workspace (file-name-nondirectory (directory-file-name dir)))))))
+  (+claude--open dir workspace bufname
+                 (+claude--background-args
+                  dir (append +claude-new-session-args
+                              (list "--name" (+claude--session-name bufname))))))
+
+(defun +claude/revive-session (session workspace bufname)
+  "Show SESSION, which no terminal buffer shows yet, in WORKSPACE, in a new one
+called BUFNAME. That wakes it if it's asleep, and has it recorded for
+`+claude/restore-sessions'."
+  (interactive
+   (let* ((session (+claude--read-unopened))
+          (name (plist-get session :name))
+          (workspace (+claude--read-workspace (+claude--suggest-workspace name))))
+     (list session workspace
+           (read-string "Buffer name: "
+                        (+claude--suggest-name workspace (or name (plist-get session :id)))))))
+  (+claude--open (plist-get session :cwd) workspace bufname
+                 (list "attach" (plist-get session :id))))
 
 ;; Esc leaves insert state in ghostel, as in vterm; by default it would go to a
 ;; full-screen program such as Claude, which it interrupts. C-c C-r sends it there.
@@ -1165,4 +1295,5 @@ workspace. The one used last comes first, and the one shown here last."
 (map! :leader
       :desc "New Claude session" "o c" #'+claude/new-session
       :desc "Switch to Claude session" "o ." #'+claude/switch-to-session
+      :desc "Revive Claude session" "o ," #'+claude/revive-session
       :desc "Reopen Claude sessions" "o C" #'+claude/restore-sessions)
