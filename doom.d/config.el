@@ -494,7 +494,7 @@ With prefix arg EXTERNAL, open it in the system browser instead."
 ;; buffers and shows it in its workspace.
 (defvar +claude-program "claude")
 (defvar +claude-new-session-args
-  '("--model" "claude-opus-5-6" "--effort" "xhigh" "--remote-control")
+  '("--model" "opus" "--effort" "xhigh" "--remote-control") ; opus: the latest one
   "Flags for a session started with `+claude/new-session'.")
 (defvar +claude-dir "~/.claude"
   "Claude's state: transcripts in projects/, a file per running Claude in sessions/.")
