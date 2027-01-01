@@ -188,6 +188,12 @@ nothing happens."
   (setq org-tags-column -100)
 )
 
+;; M-x org-download-screenshot: slurp picks an area, grim captures it. Doom only
+;; looks for X11 programs.
+(after! org-download
+  (when (executable-find "grim")
+    (setq org-download-screenshot-method "grim -g \"$(slurp)\" %s")))
+
 ;; forge authentification
 (after! forge
   (setq auth-sources '("~/.authinfo"))
