@@ -488,23 +488,23 @@ With prefix arg EXTERNAL, open it in the system browser instead."
 
 ;; Claude Code sessions run in Claude's background daemon, and terminal buffers
 ;; only show them, through `claude attach': closing one or restarting Emacs
-;; leaves a session running, and after a reboot attaching wakes it. SPC o c
-;; starts a session that way, asking for a workspace, a folder and a name. ←
-;; in a session Claude runs in the terminal itself moves it there as well, and
-;; ← in any session leads to Claude's agent view, `claude agents', where another
-;; one can be picked for the same terminal; the terminal's title then names it.
-;; Once a minute, the sessions are recorded, each with the buffer showing it, if
-;; one does, and that buffer's workspaces, and the buffers are named
-;; *term*cc*NAME, whichever terminal they run in: new ones open in ghostel where
-;; Doom has it, and else in vterm. A session that stops while Emacs runs was
-;; ended on purpose and leaves the record; one that an Emacs restart or a reboot
-;; killed stays in it. SPC o C reopens the buffers, in their workspaces, and
-;; restarts what the record has that isn't running, in the background. It follows
-;; a conversation that went on in another session, as a busy one does when its
-;; terminal hangs up, and it never starts a conversation twice. SPC o . picks one
-;; of the buffers and shows it in its workspace. SPC o , revives a session
-;; that no buffer shows, such as one that Claude put to sleep, as it does after 8
-;; idle hours, asking for a workspace and a name.
+;; leaves a session running, and after a reboot attaching wakes it. SPC j n
+;; starts a session that way, asking for a workspace, a folder and a name. ← in
+;; a session Claude runs in the terminal itself moves it there as well, and ← in
+;; any session leads to Claude's agent view, `claude agents', where another one
+;; can be picked for the same terminal; the terminal's title then names it. Once
+;; a minute, the sessions are recorded, each with the buffer showing it, if one
+;; does, and that buffer's workspaces, and the buffers are named *term*cc*NAME,
+;; whichever terminal they run in: new ones open in ghostel where Doom has it,
+;; and else in vterm. A session that stops while Emacs runs was ended on purpose
+;; and leaves the record; one that an Emacs restart or a reboot killed stays in
+;; it. SPC j a reopens the buffers, in their workspaces, and restarts what the
+;; record has that isn't running, in the background. It follows a conversation
+;; that went on in another session, as a busy one does when its terminal hangs
+;; up, and it never starts a conversation twice. SPC j j picks one of the
+;; buffers and shows it in its workspace. SPC j r revives a session that no
+;; buffer shows, such as one that Claude put to sleep, as it does after 8 idle
+;; hours, asking for a workspace and a name.
 (defvar +claude-program "claude")
 (defvar +claude-terminal (if (modulep! :term ghostel) 'ghostel 'vterm)
   "The terminal new Claude buffers open in: `ghostel' or `vterm'.")
@@ -521,7 +521,7 @@ With prefix arg EXTERNAL, open it in the system browser instead."
 (defvar +claude--shown nil "Ids of the sessions seen in a terminal buffer in this Emacs.")
 (defvar +claude--missing nil "Ids seen before that weren't running at the last check.")
 (defvar +claude--reopened nil
-  "What SPC o C reopened in this Emacs, as (ID . BUFFER-OR-TIME), so a second
+  "What SPC j a reopened in this Emacs, as (ID . BUFFER-OR-TIME), so a second
 press can't reopen it again: while its buffer lives, or for two minutes after a
 respawn, before Claude lists it as running.")
 (defvar +claude--timer nil)
@@ -1293,7 +1293,8 @@ called BUFNAME. That wakes it if it's asleep, and has it recorded for
   (setq +claude--timer (run-with-timer 60 60 #'+claude--check)))
 
 (map! :leader
-      :desc "New Claude session" "o c" #'+claude/new-session
-      :desc "Switch to Claude session" "o ." #'+claude/switch-to-session
-      :desc "Revive Claude session" "o ," #'+claude/revive-session
-      :desc "Reopen Claude sessions" "o C" #'+claude/restore-sessions)
+      (:prefix-map ("j" . "claude jobs")
+       :desc "Switch to session"   "j" #'+claude/switch-to-session
+       :desc "New session"         "n" #'+claude/new-session
+       :desc "Revive a session"    "r" #'+claude/revive-session
+       :desc "Reopen all sessions" "a" #'+claude/restore-sessions))
